@@ -64,6 +64,9 @@ button.pri{background:var(--acc);border-color:var(--acc);color:#04210f;font-weig
 #camN{min-width:70px;text-align:right;color:#fff;font-weight:700}
 #ov{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 #flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .25s}
+#home .bar button:not(.fab){padding:10px 12px}
+#txt{flex:1;min-height:0;margin:0;border:0;resize:none;padding:16px;background:#fff;color:#111;font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;outline:none}
+#txtNote{color:var(--mut);font-size:12px;padding:6px 14px;background:var(--panel)}
 </style>
 </head>
 <body>
@@ -74,8 +77,15 @@ button.pri{background:var(--acc);border-color:var(--acc);color:#04210f;font-weig
   <div class="bar">
     <button id="bGal">Galería</button>
     <button id="bCam" class="fab">Escanear</button>
-    <button id="bPdf">PDF</button>
+    <span style="display:flex;gap:8px"><button id="bTxt">Texto</button><button id="bPdf">PDF</button></span>
   </div>
+</div>
+
+<div id="txtv" class="view" hidden>
+  <header><button id="txtX" aria-label="Cerrar">✕</button><h1>Texto</h1><span class="n" id="txtN"></span></header>
+  <div id="txtNote">Texto reconocido. Revísalo: puedes corregirlo aquí antes de copiar o guardar.</div>
+  <textarea id="txt" spellcheck="false" aria-label="Texto reconocido"></textarea>
+  <div class="bar"><button id="txtCopy">Copiar</button><button id="txtSave" class="pri">Guardar TXT</button></div>
 </div>
 
 <div id="edit" class="view" hidden>
@@ -98,6 +108,7 @@ button.pri{background:var(--acc);border-color:var(--acc);color:#04210f;font-weig
         <button id="rotL" aria-label="Girar a la izquierda">⟲ Girar</button>
         <button id="rotR" aria-label="Girar a la derecha">Girar ⟳</button>
         <button id="bJpg">Guardar JPG</button>
+        <button id="bOcr">Texto</button>
       </div>
     </div>
   </div>
@@ -136,7 +147,7 @@ function toast(msg,undo){
 function busy(on,txt){$('#busy').hidden=!on; if(txt)$('#busyTxt').textContent=txt}
 const tick=()=>new Promise(r=>setTimeout(r,20));
 const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
-function show(v){$('#home').hidden=v!=='home';$('#edit').hidden=v!=='edit';$('#camv').hidden=v!=='cam'}
+function show(v){$('#home').hidden=v!=='home';$('#edit').hidden=v!=='edit';$('#camv').hidden=v!=='cam';$('#txtv').hidden=v!=='txt'}
 
 /* ---------- carga de imagen ---------- */
 async function fileToCanvas(file,max=MAXSRC){
@@ -581,7 +592,7 @@ function thumbOf(p){return renderPage(p,360).toDataURL('image/jpeg',.7)}
 function renderHome(){
   const g=$('#grid');g.textContent='';
   $('#count').textContent=pages.length?pages.length+(pages.length===1?' página':' páginas'):'';
-  $('#bPdf').disabled=!pages.length;
+  $('#bPdf').disabled=!pages.length;$('#bTxt').disabled=!pages.length;
   if(!pages.length){
     const e=document.createElement('div');e.className='empty';
     const b=document.createElement('b');b.textContent='Nada escaneado todavía';
@@ -732,6 +743,74 @@ $('#bPdf').onclick=async()=>{
   }catch(e){busy(false);toast('No se pudo crear el PDF')}
 };
 
+/* ---------- texto (OCR con Tesseract.js) ----------
+   Todo ocurre en el teléfono: la imagen no se envía a ningún servidor.
+   La primera vez descarga el motor y el idioma español (~5 MB); luego quedan guardados y funciona sin internet. */
+const OCR_URL='https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js', OCR_SIDE=2400;
+let ocrWorker=null,ocrMsg=null;
+function loadOCR(){
+  if(loadOCR.p)return loadOCR.p;
+  loadOCR.p=new Promise((res,rej)=>{
+    if(window.Tesseract){res(window.Tesseract);return}
+    const s=document.createElement('script');s.async=true;s.crossOrigin='anonymous';s.src=OCR_URL;
+    s.onload=()=>window.Tesseract?res(window.Tesseract):rej(new Error('ocr'));
+    s.onerror=()=>{loadOCR.p=null;rej(new Error('ocr'))};
+    document.head.append(s);
+  });
+  return loadOCR.p;
+}
+async function getOCR(){
+  if(ocrWorker)return ocrWorker;
+  const T=await loadOCR();
+  ocrWorker=await T.createWorker('spa',1,{logger:m=>ocrMsg&&ocrMsg(m)});
+  return ocrWorker;
+}
+// clave de los ajustes que cambian la imagen: si no cambian, se reutiliza el texto ya leído
+const ocrKey=p=>p.corners.map(c=>c.x.toFixed(1)+','+c.y.toFixed(1)).join(';')+'|'+p.filter+'|'+p.con+'|'+p.sh+'|'+p.rot;
+async function ocrPages(list){
+  const out=[];
+  busy(true,'Preparando lector de texto…');await tick();
+  try{
+    for(let i=0;i<list.length;i++){
+      const p=list[i],lbl=list.length>1?` ${i+1}/${list.length}`:'';
+      if(p.text!=null&&p.textKey===ocrKey(p)){out.push(p.text);continue}
+      ocrMsg=m=>{
+        if(m.status==='recognizing text')busy(true,`Leyendo texto${lbl}… ${Math.round(m.progress*100)}%`);
+        else if(/load|download|initializ/i.test(m.status))busy(true,'Preparando lector de texto (solo la primera vez tarda)…');
+      };
+      const w=await getOCR();
+      busy(true,`Leyendo texto${lbl}…`);await tick();
+      const c=renderPage(p,OCR_SIDE);
+      const {data}=await w.recognize(c);c.width=c.height=0;
+      p.text=(data.text||'').replace(/[ \t]+\n/g,'\n').replace(/\n{3,}/g,'\n\n').trim();p.textKey=ocrKey(p);
+      out.push(p.text);
+    }
+  }finally{ocrMsg=null;busy(false)}
+  return out;
+}
+let txtBack='home';
+async function openText(list,back){
+  let texts;
+  try{texts=await ocrPages(list)}
+  catch(e){toast(navigator.onLine?'No se pudo leer el texto':'La primera vez se necesita internet para descargar el lector de texto');return}
+  const multi=texts.length>1;
+  const all=texts.map((t,i)=>(multi?`--- Página ${pages.indexOf(list[i])+1} ---\n`:'')+(t||'(sin texto reconocible)')).join('\n\n');
+  txtBack=back;$('#txt').value=all;
+  const words=all.split(/\s+/).filter(w=>/[\p{L}\p{N}]/u.test(w)).length;
+  $('#txtN').textContent=words+(words===1?' palabra':' palabras');
+  show('txt');$('#txt').scrollTop=0;
+  if(!texts.some(t=>t))toast('No se encontró texto. Prueba con el filtro «Documento» y buena luz.');
+}
+$('#bTxt').onclick=()=>{if(pages.length)openText(pages,'home')};
+$('#bOcr').onclick=()=>{const p=P();p.checked=true;openText([p],'edit')};
+$('#txtX').onclick=()=>{show(txtBack);if(txtBack==='edit')schedulePreview(0);else renderHome()};
+$('#txtCopy').onclick=async()=>{
+  const t=$('#txt').value;
+  try{await navigator.clipboard.writeText(t);toast('Texto copiado')}
+  catch(e){$('#txt').select();try{document.execCommand('copy');toast('Texto copiado')}catch(_){toast('No se pudo copiar; mantén presionado el texto para copiarlo')}}
+};
+$('#txtSave').onclick=()=>saveFile('Texto '+stamp()+'.txt',new Blob(['﻿'+$('#txt').value.replace(/\n/g,'\r\n')],{type:'text/plain'}));
+
 /* ---------- edición ---------- */
 const cv=$('#cv'),pv=$('#pv');
 let view={s:1},drag=-1;
@@ -869,7 +948,7 @@ $('#eCancel').onclick=()=>{
 window.addEventListener('resize',()=>{if(!$('#edit').hidden){tab==='crop'?drawCrop():schedulePreview(200)}});
 
 /* ---------- arranque ---------- */
-const APPV='v6';$('#ver').textContent=APPV;
+const APPV='v7';$('#ver').textContent=APPV;
 renderHome();
 if('serviceWorker' in navigator){
   const hadSW=!!navigator.serviceWorker.controller;
