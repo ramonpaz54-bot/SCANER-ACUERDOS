@@ -67,18 +67,37 @@ button.pri{background:var(--acc);border-color:var(--acc);color:#04210f;font-weig
 #home .bar button:not(.fab){padding:10px 12px}
 #txt{flex:1;min-height:0;margin:0;border:0;resize:none;padding:16px;background:#fff;color:#111;font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;outline:none}
 #txtNote{color:var(--mut);font-size:12px;padding:6px 14px;background:var(--panel)}
+#docName{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;min-width:0}
+#docName::after{content:" ✎";color:var(--mut);font-size:14px;font-weight:400}
+#bDocs{padding:8px 10px}
+#docList{flex:1;overflow:auto;padding:14px;display:flex;flex-direction:column;gap:10px}
+.doc{display:flex;gap:12px;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:8px;cursor:pointer}
+.doc.cur{border-color:var(--acc)}
+.doc img,.doc .ph{width:54px;height:72px;object-fit:contain;background:#fff;border-radius:6px;flex:none}
+.doc .ph{background:#262b36}
+.doc .meta{flex:1;min-width:0}
+.doc .nm{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.doc .sub{color:var(--mut);font-size:13px}
+.doc .tag{color:var(--acc);font-size:12px;font-weight:700}
+.doc .del{flex:none;width:36px;height:36px;padding:0;border-radius:999px}
 </style>
 </head>
 <body>
 
 <div id="home" class="view">
-  <header><h1>Escáner <small id="ver" style="color:var(--mut);font-size:12px;font-weight:400"></small></h1><span class="n" id="count"></span></header>
+  <header><button id="bDocs" aria-label="Documentos guardados">📁 Docs</button><h1 id="docName" title="Toca para cambiar el nombre">Escáner</h1><span class="n" id="count"></span><small id="ver" style="color:var(--mut);font-size:12px"></small></header>
   <div id="grid"></div>
   <div class="bar">
     <button id="bGal">Galería</button>
     <button id="bCam" class="fab">Escanear</button>
     <span style="display:flex;gap:8px"><button id="bTxt">Texto</button><button id="bPdf">PDF</button></span>
   </div>
+</div>
+
+<div id="docsv" class="view" hidden>
+  <header><button id="docsX" aria-label="Cerrar">✕</button><h1>Documentos</h1><span class="n" id="docsN"></span></header>
+  <div id="docList"></div>
+  <div class="bar"><span style="color:var(--mut);font-size:13px">Se guardan solos en este teléfono</span><button id="docNew" class="pri">+ Nuevo</button></div>
 </div>
 
 <div id="txtv" class="view" hidden>
@@ -147,7 +166,7 @@ function toast(msg,undo){
 function busy(on,txt){$('#busy').hidden=!on; if(txt)$('#busyTxt').textContent=txt}
 const tick=()=>new Promise(r=>setTimeout(r,20));
 const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
-function show(v){$('#home').hidden=v!=='home';$('#edit').hidden=v!=='edit';$('#camv').hidden=v!=='cam';$('#txtv').hidden=v!=='txt'}
+function show(v){$('#home').hidden=v!=='home';$('#edit').hidden=v!=='edit';$('#camv').hidden=v!=='cam';$('#txtv').hidden=v!=='txt';$('#docsv').hidden=v!=='docs'}
 
 /* ---------- carga de imagen ---------- */
 async function fileToCanvas(file,max=MAXSRC){
@@ -590,6 +609,7 @@ const stamp=()=>{const d=new Date(),p=n=>String(n).padStart(2,'0');return `${d.g
 /* ---------- pantalla principal ---------- */
 function thumbOf(p){return renderPage(p,360).toDataURL('image/jpeg',.7)}
 function renderHome(){
+  saveDoc();if(doc)$('#docName').textContent=doc.name;
   const g=$('#grid');g.textContent='';
   $('#count').textContent=pages.length?pages.length+(pages.length===1?' página':' páginas'):'';
   $('#bPdf').disabled=!pages.length;$('#bTxt').disabled=!pages.length;
@@ -619,7 +639,7 @@ async function importFiles(files){
     let last=-1;
     for(const f of files){
       const src=await fileToCanvas(f);
-      const q=findQuad(src),p={src,blob:f,corners:q||defaultCorners(src),auto:!!q,filter:lastFilter,con:50,sh:40,rot:0,thumb:''};
+      const q=findQuad(src),p={pid:newId(),src,blob:f,corners:q||defaultCorners(src),auto:!!q,filter:lastFilter,con:50,sh:40,rot:0,thumb:''};
       p.thumb=thumbOf(p);pages.push(p);last=pages.length-1;await tick();
     }
     busy(false);
@@ -706,7 +726,7 @@ async function shoot(){
     // si en la foto no se ve, usa el contorno que se veía en vivo (mismo encuadre)
     if(!q&&liveQ&&Math.abs(src.width/src.height-v.videoWidth/v.videoHeight)<0.02){
       const k=src.width/v.videoWidth;q=liveQ.map(p=>({x:p.x*k,y:p.y*k}))}
-    const p={src,blob,corners:q||defaultCorners(src),auto:!!q,filter:lastFilter,con:50,sh:40,rot:0,thumb:''};
+    const p={pid:newId(),src,blob,corners:q||defaultCorners(src),auto:!!q,filter:lastFilter,con:50,sh:40,rot:0,thumb:''};
     p.thumb='';pages.push(p);
     // como CamScanner: revisar el recorte de cada foto antes de seguir
     stopLive();shooting=false;openEdit(pages.length-1,true);
@@ -723,7 +743,7 @@ $('#bCam').onclick=async()=>{
   catch(e){if(e&&e.name==='NotAllowedError')toast('Permite el uso de la cámara para escanear');else $('#inCam').click()}
 };
 $('#eMore').onclick=async()=>{
-  busy(true,'Guardando…');await tick();const p=P();p.checked=true;p.thumb=thumbOf(p);dropCache(p);busy(false);
+  busy(true,'Guardando…');await tick();const p=P();p.checked=true;p.thumb=thumbOf(p);dropCache(p);busy(false);saveDoc();
   if(stream){backToCam();return}
   show('home');renderHome();
   try{await openCamera()}catch(e){$('#inCam').click()}
@@ -739,7 +759,7 @@ $('#bPdf').onclick=async()=>{
       // a JPEG enseguida y se libera el lienzo: así no se juntan varias páginas grandes en memoria
       cs.push({w:c.width,h:c.height,jpg:new Uint8Array(await (await toBlob(c,.9)).arrayBuffer())});c.width=c.height=0}
     const blob=await buildPDF(cs);busy(false);
-    await saveFile('Escaneo '+stamp()+'.pdf',blob);
+    await saveFile(fileName()+'.pdf',blob);
   }catch(e){busy(false);toast('No se pudo crear el PDF')}
 };
 
@@ -785,7 +805,7 @@ async function ocrPages(list){
       p.text=(data.text||'').replace(/[ \t]+\n/g,'\n').replace(/\n{3,}/g,'\n\n').trim();p.textKey=ocrKey(p);
       out.push(p.text);
     }
-  }finally{ocrMsg=null;busy(false)}
+  }finally{ocrMsg=null;busy(false);saveDoc()}
   return out;
 }
 let txtBack='home';
@@ -809,7 +829,111 @@ $('#txtCopy').onclick=async()=>{
   try{await navigator.clipboard.writeText(t);toast('Texto copiado')}
   catch(e){$('#txt').select();try{document.execCommand('copy');toast('Texto copiado')}catch(_){toast('No se pudo copiar; mantén presionado el texto para copiarlo')}}
 };
-$('#txtSave').onclick=()=>saveFile('Texto '+stamp()+'.txt',new Blob(['﻿'+$('#txt').value.replace(/\n/g,'\r\n')],{type:'text/plain'}));
+$('#txtSave').onclick=()=>saveFile(fileName()+'.txt',new Blob(['﻿'+$('#txt').value.replace(/\n/g,'\r\n')],{type:'text/plain'}));
+
+/* ---------- historial: documentos guardados en el teléfono (IndexedDB) ----------
+   Cada documento guarda sus ajustes; la foto original de cada página va aparte (store "blobs").
+   Se guarda solo tras cada cambio; al abrir la app se retoma el último documento. */
+let doc=null,saveQ=Promise.resolve(),saving=0;
+const newId=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+function newDocObj(){const d=new Date(),p=n=>String(n).padStart(2,'0');
+  return {id:newId(),name:`Escaneo ${p(d.getDate())}-${p(d.getMonth()+1)}-${d.getFullYear()} ${p(d.getHours())}.${p(d.getMinutes())}`,created:Date.now(),updated:Date.now(),pages:[],inDb:false}}
+const fileName=()=>((doc&&doc.name)||'Escaneo '+stamp()).replace(/[\\/:*?"<>|]+/g,'-').trim()||'Escaneo';
+const idbReq=r=>new Promise((res,rej)=>{r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
+function dbOpen(){
+  return dbOpen.p||(dbOpen.p=new Promise((res,rej)=>{
+    const r=indexedDB.open('escaner',1);
+    r.onupgradeneeded=()=>{const d=r.result;d.createObjectStore('docs',{keyPath:'id'});d.createObjectStore('blobs')};
+    r.onsuccess=()=>res(r.result);r.onerror=()=>{dbOpen.p=null;rej(r.error)};
+  }));
+}
+const dbDone=t=>new Promise((res,rej)=>{t.oncomplete=()=>res();t.onerror=t.onabort=()=>rej(t.error)});
+async function dbAllDocs(){const d=await dbOpen();return (await idbReq(d.transaction('docs').objectStore('docs').getAll())).sort((a,b)=>b.updated-a.updated)}
+async function dbBlob(k){const d=await dbOpen();return idbReq(d.transaction('blobs').objectStore('blobs').get(k))}
+async function dbDeleteDoc(x){
+  const d=await dbOpen(),t=d.transaction(['docs','blobs'],'readwrite');
+  t.objectStore('docs').delete(x.id);(x.pages||[]).forEach(m=>t.objectStore('blobs').delete(m.pid));
+  return dbDone(t);
+}
+// borra fotos que ya no usa ningún documento (páginas eliminadas)
+async function dbCleanup(){
+  const all=await dbAllDocs(),used=new Set(all.flatMap(x=>x.pages.map(m=>m.pid)));
+  if(doc)pages.forEach(p=>used.add(p.pid));
+  const d=await dbOpen(),keys=await idbReq(d.transaction('blobs').objectStore('blobs').getAllKeys());
+  const gone=keys.filter(k=>!used.has(k));if(!gone.length)return;
+  const t=d.transaction('blobs','readwrite');gone.forEach(k=>t.objectStore('blobs').delete(k));return dbDone(t);
+}
+function saveDoc(){
+  if(!doc||(!pages.length&&!doc.inDb))return saveQ;
+  // la foto de la página que se está revisando recién tomada aún no se guarda (puede repetirse)
+  const list=pages.filter(p=>!(isNew&&!$('#edit').hidden&&p===P()));
+  const fresh=list.filter(p=>!p.stored&&p.blob);
+  const meta=list.map(p=>({pid:p.pid,corners:p.corners,filter:p.filter,con:p.con,sh:p.sh,rot:p.rot,auto:p.auto,checked:!!p.checked,
+    text:p.text==null?null:p.text,textKey:p.textKey||null,thumb:p.thumb||'',fromVideo:!!p.src.fromVideo}));
+  const rec={id:doc.id,name:doc.name,created:doc.created,updated:Date.now(),pages:meta};
+  saving++;
+  saveQ=saveQ.then(async()=>{
+    const d=await dbOpen(),t=d.transaction(['docs','blobs'],'readwrite');
+    t.objectStore('docs').put(rec);fresh.forEach(p=>t.objectStore('blobs').put(p.blob,p.pid));
+    await dbDone(t);fresh.forEach(p=>p.stored=true);doc.inDb=true;doc.updated=rec.updated;
+    try{localStorage.setItem('curDoc',doc.id)}catch(e){}
+  }).catch(e=>{console.warn('No se pudo guardar',e);if(!saveDoc.warned){saveDoc.warned=true;toast('No se pudo guardar en el teléfono (¿poco espacio?)')}})
+    .finally(()=>saving--);
+  return saveQ;
+}
+async function loadDoc(rec){
+  busy(true,'Abriendo documento…');await tick();
+  const out=[];let lost=0;
+  try{
+    for(let i=0;i<rec.pages.length;i++){
+      const m=rec.pages[i];busy(true,`Abriendo documento… ${i+1}/${rec.pages.length}`);
+      const blob=await dbBlob(m.pid);if(!blob){lost++;continue}
+      const src=await fileToCanvas(blob);if(m.fromVideo)src.fromVideo=true;
+      const p={...m,src,blob,stored:true};if(!p.thumb)p.thumb=thumbOf(p);
+      out.push(p);await tick();
+    }
+  }finally{busy(false)}
+  doc={id:rec.id,name:rec.name,created:rec.created,updated:rec.updated,inDb:true};pages=out;cur=-1;
+  try{localStorage.setItem('curDoc',doc.id)}catch(e){}
+  if(lost)toast(`No se encontraron ${lost} foto(s) de este documento`);
+}
+async function renderDocs(){
+  const box=$('#docList');box.textContent='';
+  let all=[];try{await saveQ;all=await dbAllDocs()}catch(e){toast('No se pudo leer el historial')}
+  $('#docsN').textContent=all.length?all.length+(all.length===1?' documento':' documentos'):'';
+  if(!all.length){const e=document.createElement('div');e.className='empty';const b=document.createElement('b');b.textContent='Sin documentos guardados';
+    e.append(b,'Lo que escanees se guarda aquí automáticamente.');box.append(e);return}
+  for(const x of all){
+    const r=document.createElement('div');r.className='doc'+(doc&&x.id===doc.id?' cur':'');
+    const th=x.pages.find(m=>m.thumb);let im;
+    if(th){im=document.createElement('img');im.src=th.thumb;im.alt=''}else{im=document.createElement('div');im.className='ph'}
+    const mt=document.createElement('div');mt.className='meta';
+    const nm=document.createElement('div');nm.className='nm';nm.textContent=x.name;
+    const sb=document.createElement('div');sb.className='sub';
+    sb.textContent=`${x.pages.length} ${x.pages.length===1?'página':'páginas'} · ${new Date(x.updated).toLocaleString('es',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}`;
+    mt.append(nm,sb);
+    if(doc&&x.id===doc.id){const tg=document.createElement('div');tg.className='tag';tg.textContent='Abierto';mt.append(tg)}
+    const del=document.createElement('button');del.className='del';del.textContent='🗑';del.setAttribute('aria-label','Borrar documento');
+    del.onclick=async ev=>{ev.stopPropagation();
+      if(!confirm(`¿Borrar «${x.name}» y sus ${x.pages.length} página(s)? No se puede deshacer.`))return;
+      try{await saveQ;await dbDeleteDoc(x);
+        if(doc&&x.id===doc.id){doc=newDocObj();pages=[];}
+        toast('Documento borrado')}catch(e){toast('No se pudo borrar')}
+      renderDocs()};
+    r.onclick=async()=>{
+      if(doc&&x.id===doc.id){show('home');renderHome();return}
+      await saveQ;try{await loadDoc(x)}catch(e){toast('No se pudo abrir el documento')}
+      show('home');renderHome()};
+    r.append(im,mt,del);box.append(r);
+  }
+}
+$('#bDocs').onclick=()=>{show('docs');renderDocs()};
+$('#docsX').onclick=()=>{show('home');renderHome()};
+$('#docNew').onclick=async()=>{await saveDoc();doc=newDocObj();pages=[];cur=-1;show('home');renderHome();toast('Documento nuevo. El anterior quedó guardado en «Docs».')};
+$('#docName').onclick=()=>{
+  const n=prompt('Nombre del documento',doc.name);if(n==null)return;
+  const t=n.trim().slice(0,80);if(!t)return;doc.name=t;if(!doc.inDb&&!pages.length){$('#docName').textContent=t;return}renderHome();
+};
 
 /* ---------- edición ---------- */
 const cv=$('#cv'),pv=$('#pv');
@@ -928,7 +1052,7 @@ $('#rotL').onclick=()=>{P().rot=(P().rot+3)%4;schedulePreview(0)};
 $('#rotR').onclick=()=>{P().rot=(P().rot+1)%4;schedulePreview(0)};
 $('#bJpg').onclick=async()=>{
   busy(true,'Creando imagen…');await tick();
-  try{const b=await toBlob(await renderExport(P()),.92);busy(false);await saveFile('Escaneo '+stamp()+'.jpg',b)}
+  try{const b=await toBlob(await renderExport(P()),.92);busy(false);await saveFile(fileName()+(pages.length>1?' p'+(cur+1):'')+'.jpg',b)}
   catch(e){busy(false);toast('No se pudo crear la imagen')}
 };
 $('#eDone').onclick=async()=>{
@@ -948,16 +1072,30 @@ $('#eCancel').onclick=()=>{
 window.addEventListener('resize',()=>{if(!$('#edit').hidden){tab==='crop'?drawCrop():schedulePreview(200)}});
 
 /* ---------- arranque ---------- */
-const APPV='v7';$('#ver').textContent=APPV;
-renderHome();
+const APPV='v8';$('#ver').textContent=APPV;
+doc=newDocObj();renderHome();
+// retoma el último documento abierto
+(async()=>{
+  try{
+    const all=await dbAllDocs();let id=null;try{id=localStorage.getItem('curDoc')}catch(e){}
+    const rec=all.find(x=>x.id===id)||all[0];
+    if(rec&&!pages.length&&$('#home').hidden===false){
+      if(rec.pages.length)await loadDoc(rec);else doc={id:rec.id,name:rec.name,created:rec.created,updated:rec.updated,inDb:true};
+      renderHome();
+    }
+    dbCleanup().catch(()=>{});
+    if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});
+  }catch(e){console.warn('Historial no disponible',e)}
+})();
 if('serviceWorker' in navigator){
   const hadSW=!!navigator.serviceWorker.controller;
   navigator.serviceWorker.register('sw.js').then(r=>r.update()).catch(()=>{});
   // llegó una versión nueva: recargar solo si no hay páginas escaneadas (para no perder nada)
-  navigator.serviceWorker.addEventListener('controllerchange',()=>{if(hadSW&&!pages.length)location.reload()});
+  navigator.serviceWorker.addEventListener('controllerchange',()=>{if(hadSW&&(!pages.length||(!$('#home').hidden&&!saving)))location.reload()});
 }
 setTimeout(loadCV,300);
-window.addEventListener('beforeunload',e=>{if(pages.length){e.preventDefault();e.returnValue=''}});
+// todo queda guardado; solo se avisa si hay un guardado en curso o una foto nueva sin confirmar
+window.addEventListener('beforeunload',e=>{if(saving||(isNew&&!$('#edit').hidden)){e.preventDefault();e.returnValue=''}});
 </script>
 </body>
 </html>
