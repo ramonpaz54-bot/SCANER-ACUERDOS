@@ -42,6 +42,8 @@ button.pri{background:var(--acc);border-color:var(--acc);color:#04210f;font-weig
 #stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;background:#07080b;overflow:hidden;position:relative}
 #cv,#pv{touch-action:none;display:block;background:#fff}
 #tools{background:var(--panel);border-top:1px solid var(--line);padding:10px 14px}
+#edit .bar{padding-top:8px}
+#eDone{min-width:120px}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:center;margin:4px 0}
 .chip{border-radius:999px;padding:8px 14px}
 .chip.on{background:var(--acc);border-color:var(--acc);color:#04210f;font-weight:700}
@@ -80,7 +82,6 @@ button.pri{background:var(--acc);border-color:var(--acc);color:#04210f;font-weig
   <header>
     <button id="eCancel" aria-label="Cancelar">✕</button>
     <div class="seg"><button id="tCrop">Recortar</button><button id="tFilt">Filtro</button></div>
-    <button id="eMore" hidden>+ Otra</button><button id="eDone" class="pri">Listo</button>
   </header>
   <div id="stage"><canvas id="cv"></canvas><canvas id="pv" hidden></canvas></div>
   <div id="tools">
@@ -99,6 +100,7 @@ button.pri{background:var(--acc);border-color:var(--acc);color:#04210f;font-weig
       </div>
     </div>
   </div>
+  <div class="bar"><button id="eMore" hidden>📷 + Otra</button><span></span><button id="eDone" class="pri">Listo</button></div>
 </div>
 
 <div id="camv" class="view" hidden>
@@ -582,7 +584,7 @@ async function importFiles(files){
     let last=-1;
     for(const f of files){
       const src=await fileToCanvas(f);
-      const q=findQuad(src),p={src,corners:q||defaultCorners(src),auto:!!q,filter:'doc',con:50,sh:40,rot:0,thumb:''};
+      const q=findQuad(src),p={src,corners:q||defaultCorners(src),auto:!!q,filter:lastFilter,con:50,sh:40,rot:0,thumb:''};
       p.thumb=thumbOf(p);pages.push(p);last=pages.length-1;await tick();
     }
     busy(false);
@@ -591,14 +593,16 @@ async function importFiles(files){
       toast(bad?`${files.length} páginas añadidas. En ${bad} no encontré los bordes: toca las marcadas con ⚠.`:files.length+' páginas añadidas. Toca una para ajustarla.')}
   }catch(e){busy(false);toast('No se pudo abrir la imagen')}
 }
-let stream=null,camCount=0,shooting=false,torchOn=false;
+let stream=null,camStart=0,shooting=false,torchOn=false,lastFilter='doc';
+const camN=()=>pages.length-camStart;
+function setCamN(){const n=camN();$('#camN').textContent=n+(n===1?' página':' páginas')}
 $('#torch').onclick=async()=>{try{torchOn=!torchOn;await stream.getVideoTracks()[0].applyConstraints({advanced:[{torch:torchOn}]});$('#torch').classList.toggle('pri',torchOn)}catch(e){toast('La luz no está disponible')}};
 $('#camX').onclick=()=>{closeCamera()};
 async function openCamera(){
   if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)throw new Error('nocam');
   stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:4096},height:{ideal:3072}},audio:false});
   const v=$('#vid');v.srcObject=stream;try{await v.play()}catch(e){}
-  camCount=0;$('#camN').textContent='0 fotos';show('cam');
+  camStart=pages.length;setCamN();show('cam');
   torchOn=false;const tr=stream.getVideoTracks()[0];let caps={};try{caps=tr.getCapabilities?tr.getCapabilities():{}}catch(e){}
   $('#torch').hidden=!caps.torch;
   try{if(caps.focusMode&&caps.focusMode.includes('continuous'))await tr.applyConstraints({advanced:[{focusMode:'continuous'}]})}catch(e){}
@@ -653,21 +657,30 @@ async function shoot(){
       src=document.createElement('canvas');src.width=Math.round(v.videoWidth*s);src.height=Math.round(v.videoHeight*s);
       src.getContext('2d').drawImage(v,0,0,src.width,src.height);
     }
-    const q=findQuad(src),p={src,corners:q||defaultCorners(src),auto:!!q,filter:'doc',con:50,sh:40,rot:0,thumb:''};
-    p.thumb=thumbOf(p);pages.push(p);camCount++;
-    $('#camN').textContent=camCount+(camCount===1?' foto':' fotos');
+    let q=findQuad(src);
+    // si en la foto no se ve, usa el contorno que se veía en vivo (mismo encuadre)
+    if(!q&&liveQ&&Math.abs(src.width/src.height-v.videoWidth/v.videoHeight)<0.02){
+      const k=src.width/v.videoWidth;q=liveQ.map(p=>({x:p.x*k,y:p.y*k}))}
+    const p={src,corners:q||defaultCorners(src),auto:!!q,filter:lastFilter,con:50,sh:40,rot:0,thumb:''};
+    p.thumb='';pages.push(p);
+    // como CamScanner: revisar el recorte de cada foto antes de seguir
+    stopLive();shooting=false;openEdit(pages.length-1,true);
+    if(!q)toast('No encontré los bordes; mueve las esquinas o toca «Repetir»');
+    return;
   }catch(e){toast('No se pudo tomar la foto')}
   shooting=false;
 }
+function backToCam(){show('cam');setCamN();startLive()}
 $('#shut').onclick=shoot;
-$('#camEnd').onclick=()=>{const bad=pages.slice(-camCount).filter(p=>p.auto===false).length;closeCamera();
-  if(camCount)toast(bad?`${camCount} páginas añadidas. En ${bad} no encontré los bordes: toca las marcadas con ⚠.`:camCount+' páginas añadidas. Toca una para ajustarla.')};
+$('#camEnd').onclick=()=>{const n=camN();closeCamera();if(n)toast(n+(n===1?' página añadida':' páginas añadidas'))};
 $('#bCam').onclick=async()=>{
   try{await openCamera()}
   catch(e){if(e&&e.name==='NotAllowedError')toast('Permite el uso de la cámara para escanear');else $('#inCam').click()}
 };
 $('#eMore').onclick=async()=>{
-  busy(true,'Guardando…');await tick();const p=P();p.checked=true;p.thumb=thumbOf(p);dropCache(p);busy(false);show('home');renderHome();
+  busy(true,'Guardando…');await tick();const p=P();p.checked=true;p.thumb=thumbOf(p);dropCache(p);busy(false);
+  if(stream){backToCam();return}
+  show('home');renderHome();
   try{await openCamera()}catch(e){$('#inCam').click()}
 };
 $('#bGal').onclick=()=>$('#inGal').click();
@@ -691,6 +704,7 @@ function openEdit(i,nw){
   cur=i;isNew=nw;const p=P();
   snap={corners:p.corners.map(c=>({...c})),filter:p.filter,con:p.con,sh:p.sh,rot:p.rot};
   show('edit');$('#eMore').hidden=!nw;
+  $('#eCancel').textContent=nw&&stream?'Repetir':'✕';
   $('#con').value=p.con;$('#shp').value=p.sh==null?40:p.sh;buildChips();
   setTab(nw?'crop':'filter');
 }
@@ -698,7 +712,7 @@ function buildChips(){
   const box=$('#chips');box.textContent='';
   FILTERS.forEach(([k,l])=>{
     const b=document.createElement('button');b.className='chip'+(P().filter===k?' on':'');b.textContent=l;
-    b.onclick=()=>{P().filter=k;buildChips();schedulePreview(0)};box.append(b);
+    b.onclick=()=>{P().filter=k;lastFilter=k;buildChips();schedulePreview(0)};box.append(b);
   });
 }
 function setTab(t){
@@ -706,6 +720,7 @@ function setTab(t){
   $('#tCrop').classList.toggle('on',t==='crop');$('#tFilt').classList.toggle('on',t==='filter');
   cv.hidden=t!=='crop';pv.hidden=t!=='filter';
   $('#cropTools').hidden=t!=='crop';$('#filtTools').hidden=t!=='filter';
+  $('#eDone').textContent=isNew&&t==='crop'?'Siguiente':'Listo';
   requestAnimationFrame(()=>{t==='crop'?drawCrop():schedulePreview(0)});
 }
 $('#tCrop').onclick=()=>setTab('crop');
@@ -800,14 +815,18 @@ $('#bJpg').onclick=async()=>{
   catch(e){busy(false);toast('No se pudo crear la imagen')}
 };
 $('#eDone').onclick=async()=>{
+  if(isNew&&tab==='crop'){setTab('filter');return}   // Siguiente: del recorte al filtro
   busy(true,'Guardando…');await tick();
-  const p=P();p.checked=true;p.thumb=thumbOf(p);dropCache(p);busy(false);show('home');renderHome();
+  const p=P();p.checked=true;p.thumb=thumbOf(p);dropCache(p);busy(false);
+  if(stream){closeCamera();const n=camN();if(n>1)toast(n+' páginas añadidas')}else{show('home');renderHome()}
 };
 $('#eCancel').onclick=()=>{
   pTok++;
   if(isNew){pages.splice(cur,1)}
   else{const p=P();p.corners=snap.corners;p.filter=snap.filter;p.con=snap.con;p.sh=snap.sh;p.rot=snap.rot;dropCache(p)}
-  busy(false);show('home');renderHome();
+  busy(false);
+  if(isNew&&stream){backToCam();return}   // Repetir: vuelve a la cámara
+  show('home');renderHome();
 };
 window.addEventListener('resize',()=>{if(!$('#edit').hidden){tab==='crop'?drawCrop():schedulePreview(200)}});
 
