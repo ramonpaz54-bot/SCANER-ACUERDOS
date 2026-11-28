@@ -69,7 +69,7 @@ button.pri{background:var(--acc);border-color:var(--acc);color:#04210f;font-weig
 <body>
 
 <div id="home" class="view">
-  <header><h1>Escáner</h1><span class="n" id="count"></span></header>
+  <header><h1>Escáner <small id="ver" style="color:var(--mut);font-size:12px;font-weight:400"></small></h1><span class="n" id="count"></span></header>
   <div id="grid"></div>
   <div class="bar">
     <button id="bGal">Galería</button>
@@ -85,6 +85,7 @@ button.pri{background:var(--acc);border-color:var(--acc);color:#04210f;font-weig
   </header>
   <div id="stage"><canvas id="cv"></canvas><canvas id="pv" hidden></canvas></div>
   <div id="tools">
+    <div class="row" id="info" style="color:var(--mut);font-size:12px;margin:0 0 4px"></div>
     <div id="cropTools" class="row">
       <button id="bAuto">Detectar bordes</button>
       <button id="bFull">Toda la foto</button>
@@ -143,6 +144,7 @@ async function fileToCanvas(file,max=MAXSRC){
   try{bmp=await createImageBitmap(file,{imageOrientation:'from-image'})}catch(e){bmp=await createImageBitmap(file)}
   const s=Math.min(1,max/Math.max(bmp.width,bmp.height));
   const c=document.createElement('canvas'); c.width=Math.round(bmp.width*s); c.height=Math.round(bmp.height*s);
+  c.origW=bmp.width; c.origH=bmp.height;
   c.getContext('2d').drawImage(bmp,0,0,c.width,c.height); if(bmp.close)bmp.close();
   return c;
 }
@@ -674,7 +676,12 @@ async function shoot(){
   try{
     let src=null,blob=null;
     // foto a resolución completa del sensor (ImageCapture); si no hay, un cuadro del video
-    try{if(window.ImageCapture){blob=await new ImageCapture(stream.getVideoTracks()[0]).takePhoto();src=await fileToCanvas(blob)}}catch(e){src=null;blob=null}
+    try{if(window.ImageCapture){
+      const ic=new ImageCapture(stream.getVideoTracks()[0]);let ps;
+      // pide la resolución máxima del sensor (algunos teléfonos, si no se pide, entregan menos)
+      try{const pc=await ic.getPhotoCapabilities();if(pc&&pc.imageWidth&&pc.imageWidth.max)ps={imageWidth:pc.imageWidth.max,imageHeight:pc.imageHeight.max}}catch(e){}
+      try{blob=await ic.takePhoto(ps)}catch(e){blob=await ic.takePhoto()}
+      src=await fileToCanvas(blob)}}catch(e){src=null;blob=null}
     if(!src){
       const full=document.createElement('canvas');full.width=v.videoWidth;full.height=v.videoHeight;
       full.getContext('2d').drawImage(v,0,0);
@@ -682,6 +689,7 @@ async function shoot(){
       const s=Math.min(1,MAXSRC/Math.max(v.videoWidth,v.videoHeight));
       src=document.createElement('canvas');src.width=Math.round(v.videoWidth*s);src.height=Math.round(v.videoHeight*s);
       src.getContext('2d').drawImage(full,0,0,src.width,src.height);full.width=0;
+      src.origW=v.videoWidth;src.origH=v.videoHeight;src.fromVideo=true;
     }
     let q=findQuad(src);
     // si en la foto no se ve, usa el contorno que se veía en vivo (mismo encuadre)
@@ -730,6 +738,8 @@ let view={s:1},drag=-1;
 function P(){return pages[cur]}
 function openEdit(i,nw){
   cur=i;isNew=nw;const p=P();
+  {const s=p.src,W=s.origW||s.width,H=s.origH||s.height;
+   $('#info').textContent=`Foto ${W}×${H} px`+(s.fromVideo?' (cuadro de video: calidad menor)':'')+(Math.max(W,H)<3000?' · baja resolución':'')}
   snap={corners:p.corners.map(c=>({...c})),filter:p.filter,con:p.con,sh:p.sh,rot:p.rot};
   show('edit');$('#eMore').hidden=!nw;
   $('#eCancel').textContent=nw&&stream?'Repetir':'✕';
@@ -859,8 +869,14 @@ $('#eCancel').onclick=()=>{
 window.addEventListener('resize',()=>{if(!$('#edit').hidden){tab==='crop'?drawCrop():schedulePreview(200)}});
 
 /* ---------- arranque ---------- */
+const APPV='v6';$('#ver').textContent=APPV;
 renderHome();
-if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+if('serviceWorker' in navigator){
+  const hadSW=!!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js').then(r=>r.update()).catch(()=>{});
+  // llegó una versión nueva: recargar solo si no hay páginas escaneadas (para no perder nada)
+  navigator.serviceWorker.addEventListener('controllerchange',()=>{if(hadSW&&!pages.length)location.reload()});
+}
 setTimeout(loadCV,300);
 window.addEventListener('beforeunload',e=>{if(pages.length){e.preventDefault();e.returnValue=''}});
 </script>
