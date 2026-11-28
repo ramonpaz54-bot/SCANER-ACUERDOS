@@ -31,6 +31,8 @@ button.pri{background:var(--acc);border-color:var(--acc);color:#04210f;font-weig
 .card{position:relative;background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden;aspect-ratio:3/4;cursor:pointer}
 .card img{width:100%;height:100%;object-fit:contain;background:#fff;display:block}
 .card .num{position:absolute;left:6px;bottom:6px;background:rgba(0,0,0,.7);border-radius:999px;font-size:12px;padding:2px 9px}
+.card .warn{position:absolute;left:6px;top:6px;right:42px;background:#f59e0b;color:#1a1200;border-radius:8px;font-size:11px;font-weight:700;padding:3px 6px;text-align:center}
+#camHint{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);background:rgba(0,0,0,.65);color:#fff;border-radius:999px;padding:6px 14px;font-size:14px;pointer-events:none;white-space:nowrap}
 .card .del{position:absolute;right:6px;top:6px;width:30px;height:30px;padding:0;border-radius:999px;background:rgba(0,0,0,.7);font-size:15px;line-height:28px}
 .empty{grid-column:1/-1;text-align:center;color:var(--mut);padding:60px 20px}
 .empty b{display:block;color:var(--txt);font-size:20px;margin-bottom:8px}
@@ -101,7 +103,7 @@ button.pri{background:var(--acc);border-color:var(--acc);color:#04210f;font-weig
 
 <div id="camv" class="view" hidden>
   <div style="position:relative;flex:1;min-height:0;display:flex;flex-direction:column">
-    <video id="vid" playsinline autoplay muted></video><canvas id="ov"></canvas><div id="flash"></div><button id="torch" hidden style="position:absolute;top:12px;right:12px;border-radius:999px">⚡ Luz</button><button id="camX" style="position:absolute;top:12px;left:12px;border-radius:999px" aria-label="Cerrar">✕</button>
+    <video id="vid" playsinline autoplay muted></video><canvas id="ov"></canvas><div id="camHint" hidden>Encuadra toda la hoja</div><div id="flash"></div><button id="torch" hidden style="position:absolute;top:12px;right:12px;border-radius:999px">⚡ Luz</button><button id="camX" style="position:absolute;top:12px;left:12px;border-radius:999px" aria-label="Cerrar">✕</button>
   </div>
   <div class="camBar">
     <button id="camEnd" class="pri">Terminar</button>
@@ -204,9 +206,8 @@ function validQuad(q,w,h,minFrac){
 }
 function quadCV(c,minFrac){
   const cv=CV,w=c.width,h=c.height,id=c.getContext('2d',{willReadFrequently:true}).getImageData(0,0,w,h);
-  const trash=[],T=m=>(trash.push(m),m);
-  let best=null,bestS=0;
-  const consider=(pts,f)=>{if(!pts)return;const q=orderQuad(pts);if(!validQuad(q,w,h,minFrac))return;const s=polyArea(q)*f;if(s>bestS){bestS=s;best=q}};
+  const trash=[],T=m=>(trash.push(m),m),cands=[];
+  const consider=pts=>{if(!pts)return;const q=orderQuad(pts);if(validQuad(q,w,h,minFrac))cands.push(q)};
   const approx4=(m,peri,wide)=>{
     const ap=new cv.Mat();
     try{for(const e of wide?[.02,.03,.045,.06,.08,.1]:[.015,.02,.03,.04]){
@@ -225,28 +226,106 @@ function quadCV(c,minFrac){
         try{
           if(Math.abs(cv.contourArea(ct))<w*h*minFrac)continue;
           const pts=approx4(ct,cv.arcLength(ct,true),false);
-          if(pts){consider(pts,1);continue}
+          if(pts){consider(pts);continue}
           const hull=new cv.Mat();
-          try{cv.convexHull(ct,hull,false,true);consider(approx4(hull,cv.arcLength(hull,true),true),.85)}finally{hull.delete()}
+          try{cv.convexHull(ct,hull,false,true);consider(approx4(hull,cv.arcLength(hull,true),true))}finally{hull.delete()}
         }finally{ct.delete()}
       }
     }finally{cs.delete();hi.delete()}
   };
+  let sup,mdd,pthr=128;
   try{
-    const rgba=T(cv.matFromImageData(id)),gray=T(new cv.Mat()),bl=T(new cv.Mat()),e=T(new cv.Mat());
+    const rgba=T(cv.matFromImageData(id)),gray=T(new cv.Mat()),bl=T(new cv.Mat()),md=T(new cv.Mat()),e=T(new cv.Mat()),e2=T(new cv.Mat());
+    sup=T(new cv.Mat());
     cv.cvtColor(rgba,gray,cv.COLOR_RGBA2GRAY);
     cv.GaussianBlur(gray,bl,new cv.Size(5,5),0,0,cv.BORDER_DEFAULT);
+    // la mediana borra texturas (telas, madera, letras) y deja los bordes rectos de la hoja
+    cv.medianBlur(gray,md,Math.max(5,(Math.round(Math.max(w,h)/80)|1)));
     const hist=new Uint32Array(256),bd=bl.data;for(let i=0;i<bd.length;i++)hist[bd[i]]++;
     let acc=0,med=128;for(let i=0;i<256;i++){acc+=hist[i];if(acc>=bd.length/2){med=i;break}}
     const ker=T(cv.getStructuringElement(cv.MORPH_RECT,new cv.Size(3,3)));
-    for(const [lo,hi] of [[Math.max(8,.66*med),Math.max(30,Math.min(255,1.33*med))],[30,90],[60,180]]){
+    const alo=Math.max(8,.66*med),ahi=Math.max(30,Math.min(255,1.33*med));
+    for(const [lo,hi] of [[alo,ahi],[30,90],[60,180]]){
       cv.Canny(bl,e,lo,hi);cv.dilate(e,e,ker);scan(e,cv.RETR_LIST);
     }
-    // papel claro sobre fondo oscuro
     cv.threshold(bl,e,0,255,cv.THRESH_BINARY+cv.THRESH_OTSU);
     cv.morphologyEx(e,e,cv.MORPH_CLOSE,ker);scan(e,cv.RETR_EXTERNAL);
-  }finally{trash.forEach(m=>{try{m.delete()}catch(_){}})}
+    // mapa de bordes "limpio" (mediana): sirve para líneas rectas y para puntuar candidatos
+    cv.Canny(md,e2,25,75);scan(e2,cv.RETR_LIST);
+    cv.dilate(e2,sup,ker);mdd=new Uint8Array(md.data);pthr=cv.threshold(md,e,0,255,cv.THRESH_BINARY+cv.THRESH_OTSU);
+    lineCands(cv,e2,w,h,minFrac,cands);
+  }finally{trash.filter(m=>m!==sup).forEach(m=>{try{m.delete()}catch(_){}})}
+  // puntúa: qué tanto de cada lado cae sobre un borde real; un lado pegado al marco de la foto vale poco
+  let best=null,bestS=0;
+  try{
+    const sd=sup.data,onB=(a,b)=>{const t=Math.max(3,Math.min(w,h)*0.015);
+      return (a.x<t&&b.x<t)||(a.y<t&&b.y<t)||(a.x>w-t&&b.x>w-t)||(a.y>h-t&&b.y>h-t)};
+    for(const q of cands){
+      let tot=0,real=0;
+      for(let i=0;i<4;i++){
+        const a=q[i],b=q[(i+1)%4];
+        if(onB(a,b)){
+          // la hoja puede salirse de la foto: vale más si junto al marco hay papel (claro)
+          let br=0;const n=24,cx=(q[0].x+q[1].x+q[2].x+q[3].x)/4,cy=(q[0].y+q[1].y+q[2].y+q[3].y)/4,off=Math.max(4,Math.min(w,h)*0.03);
+          for(let k=0;k<n;k++){const t=0.1+0.8*k/(n-1);let x=a.x+(b.x-a.x)*t,y=a.y+(b.y-a.y)*t;const dl=Math.hypot(cx-x,cy-y)||1;
+            x=Math.round(x+(cx-x)/dl*off);y=Math.round(y+(cy-y)/dl*off);if(x>=0&&y>=0&&x<w&&y<h&&mdd[y*w+x]>pthr)br++}
+          tot+=0.25+0.4*br/n;continue}
+        // además del borde, debe haber cambio de tono entre adentro y afuera (una raya de tabla no lo tiene)
+        let hit=0,dif=0,nd=0;const n=48,len=Math.hypot(b.x-a.x,b.y-a.y)||1,off=Math.max(3,Math.min(w,h)*0.02);
+        const nx=-(b.y-a.y)/len*off,ny=(b.x-a.x)/len*off;
+        for(let k=0;k<n;k++){const t=0.08+0.84*k/(n-1),fx=a.x+(b.x-a.x)*t,fy=a.y+(b.y-a.y)*t,x=Math.round(fx),y=Math.round(fy);
+          if(x>=0&&y>=0&&x<w&&y<h&&sd[y*w+x])hit++;
+          const x1=Math.round(fx+nx),y1=Math.round(fy+ny),x2=Math.round(fx-nx),y2=Math.round(fy-ny);
+          if(x1>=0&&y1>=0&&x1<w&&y1<h&&x2>=0&&y2>=0&&x2<w&&y2<h){dif+=Math.abs(mdd[y1*w+x1]-mdd[y2*w+x2]);nd++}}
+        const con=nd?Math.min(1,dif/nd/30):0.5;
+        tot+=(hit/n)*(0.25+0.75*con);real++;
+      }
+      if(real<2)continue;
+      const s=tot/4;if(s<0.4)continue;
+      const sc=s*s*Math.pow(polyArea(q)/(w*h),0.8);
+      if(sc>bestS){bestS=sc;best=q}
+    }
+  }finally{sup.delete()}
   return best;
+}
+/* Detección por líneas rectas (Hough): sirve aunque el borde tenga huecos o un lado salga de la foto */
+function lineCands(cv,edges,w,h,minFrac,cands){
+  const L=new cv.Mat(),mn=Math.min(w,h);
+  try{cv.HoughLinesP(edges,L,1,Math.PI/180,Math.round(mn*0.12),Math.round(mn*0.2),Math.round(mn*0.03))}
+  catch(e){L.delete();return}
+  const H=[],V=[],d=L.data32S;
+  for(let i=0;i<L.rows;i++){
+    const x1=d[4*i],y1=d[4*i+1],x2=d[4*i+2],y2=d[4*i+3],len=Math.hypot(x2-x1,y2-y1);
+    const ang=Math.atan2(y2-y1,x2-x1)*180/Math.PI,a=((ang%180)+180)%180;
+    if(a<35||a>145){const k=y1+(y2-y1)*((w/2-x1)/((x2-x1)||1e-6));add(H,{a:{x:x1,y:y1},b:{x:x2,y:y2},k,ang:a<90?a:a-180,len},h)}
+    else if(a>55&&a<125){const k=x1+(x2-x1)*((h/2-y1)/((y2-y1)||1e-6));add(V,{a:{x:x1,y:y1},b:{x:x2,y:y2},k,ang:a,len},w)}
+  }
+  L.delete();
+  function add(G,l,sz){
+    for(const g of G)if(Math.abs(g.k-l.k)<sz*0.03&&Math.abs(g.ang-l.ang)<6){g.tot+=l.len;if(l.len>g.len){Object.assign(g,l,{tot:g.tot})}return}
+    l.tot=l.len;G.push(l);
+  }
+  // las más largas y, siempre, las más externas (el borde de la hoja suele ser la línea más afuera; las de adentro son rayas de tabla)
+  const top=(G,n)=>{const byT=G.slice().sort((p,q)=>q.tot-p.tot).slice(0,n),byK=G.slice().sort((p,q)=>p.k-q.k);
+    return [...new Set(byT.concat(byK.slice(0,3),byK.slice(-3)))]};
+  const hs=top(H,7).concat([{a:{x:0,y:0},b:{x:w,y:0},k:0},{a:{x:0,y:h},b:{x:w,y:h},k:h}]);
+  const vs=top(V,7).concat([{a:{x:0,y:0},b:{x:0,y:h},k:0},{a:{x:w,y:0},b:{x:w,y:h},k:w}]);
+  const X=(p,q)=>{const x1=p.a.x,y1=p.a.y,x2=p.b.x,y2=p.b.y,x3=q.a.x,y3=q.a.y,x4=q.b.x,y4=q.b.y;
+    const den=(x1-x2)*(y3-y4)-(y1-y2)*(x3-x4);if(Math.abs(den)<1e-6)return null;
+    const t=((x1-x3)*(y3-y4)-(y1-y3)*(x3-x4))/den;return {x:x1+t*(x2-x1),y:y1+t*(y2-y1)}};
+  const tol=mn*0.04;
+  for(let i=0;i<hs.length;i++)for(let j=i+1;j<hs.length;j++){
+    const [t,b]=hs[i].k<hs[j].k?[hs[i],hs[j]]:[hs[j],hs[i]];
+    if(b.k-t.k<h*0.2)continue;
+    for(let m=0;m<vs.length;m++)for(let n=m+1;n<vs.length;n++){
+      const [l,r]=vs[m].k<vs[n].k?[vs[m],vs[n]]:[vs[n],vs[m]];
+      if(r.k-l.k<w*0.2)continue;
+      const q=[X(t,l),X(t,r),X(b,r),X(b,l)];
+      if(q.some(p=>!p||p.x<-tol||p.y<-tol||p.x>w+tol||p.y>h+tol))continue;
+      const qc=q.map(p=>({x:Math.max(0,Math.min(w,p.x)),y:Math.max(0,Math.min(h,p.y))}));
+      if(validQuad(qc,w,h,minFrac))cands.push(qc);
+    }
+  }
 }
 /* Busca el documento; devuelve 4 esquinas [si,sd,id,ii] en coordenadas de src, o null */
 function findQuad(src,S,minFrac=0.12){
@@ -491,7 +570,9 @@ function renderHome(){
     x.onclick=ev=>{ev.stopPropagation();const [rm]=pages.splice(i,1);lastDel={p:rm,i};renderHome();
       toast('Página eliminada',()=>{pages.splice(lastDel.i,0,lastDel.p);renderHome()})};
     c.onclick=()=>openEdit(i,false);
-    c.append(im,n,x);g.append(c);
+    c.append(im,n,x);
+    if(p.auto===false&&!p.checked){const wv=document.createElement('span');wv.className='warn';wv.textContent='⚠ Revisar bordes';c.append(wv)}
+    g.append(c);
   });
 }
 async function importFiles(files){
@@ -501,12 +582,13 @@ async function importFiles(files){
     let last=-1;
     for(const f of files){
       const src=await fileToCanvas(f);
-      const p={src,corners:detectCorners(src),filter:'doc',con:50,sh:40,rot:0,thumb:''};
+      const q=findQuad(src),p={src,corners:q||defaultCorners(src),auto:!!q,filter:'doc',con:50,sh:40,rot:0,thumb:''};
       p.thumb=thumbOf(p);pages.push(p);last=pages.length-1;await tick();
     }
     busy(false);
-    if(files.length===1){openEdit(last,true)}
-    else{renderHome();toast(files.length+' páginas añadidas. Toca una para ajustarla.')}
+    if(files.length===1){openEdit(last,true);if(pages[last].auto===false)toast('No encontré los bordes de la hoja; mueve las esquinas a mano')}
+    else{renderHome();const bad=pages.slice(-files.length).filter(p=>p.auto===false).length;
+      toast(bad?`${files.length} páginas añadidas. En ${bad} no encontré los bordes: toca las marcadas con ⚠.`:files.length+' páginas añadidas. Toca una para ajustarla.')}
   }catch(e){busy(false);toast('No se pudo abrir la imagen')}
 }
 let stream=null,camCount=0,shooting=false,torchOn=false;
@@ -525,7 +607,7 @@ async function openCamera(){
 /* ---------- contorno del documento en vivo ---------- */
 let liveT=null,liveQ=null,liveMiss=0;
 const liveC=document.createElement('canvas');
-function startLive(){stopLive();liveQ=null;liveMiss=0;liveT=setTimeout(liveStep,300)}
+function startLive(){stopLive();$('#camHint').hidden=true;liveQ=null;liveMiss=0;liveT=setTimeout(liveStep,300)}
 function stopLive(){clearTimeout(liveT);liveT=null;const o=$('#ov');o.getContext('2d').clearRect(0,0,o.width,o.height)}
 function liveStep(){
   const v=$('#vid');
@@ -548,6 +630,7 @@ function drawLive(v){
   const o=$('#ov'),dpr=window.devicePixelRatio||1,bw=o.clientWidth,bh=o.clientHeight;
   if(o.width!==Math.round(bw*dpr)||o.height!==Math.round(bh*dpr)){o.width=Math.round(bw*dpr);o.height=Math.round(bh*dpr)}
   const x=o.getContext('2d');x.setTransform(dpr,0,0,dpr,0,0);x.clearRect(0,0,bw,bh);
+  $('#camHint').hidden=!!liveQ;
   if(!liveQ)return;
   const k=Math.min(bw/v.videoWidth,bh/v.videoHeight),ox=(bw-v.videoWidth*k)/2,oy=(bh-v.videoHeight*k)/2;
   const q=liveQ.map(p=>({x:ox+p.x*k,y:oy+p.y*k}));
@@ -570,20 +653,21 @@ async function shoot(){
       src=document.createElement('canvas');src.width=Math.round(v.videoWidth*s);src.height=Math.round(v.videoHeight*s);
       src.getContext('2d').drawImage(v,0,0,src.width,src.height);
     }
-    const p={src,corners:detectCorners(src),filter:'doc',con:50,sh:40,rot:0,thumb:''};
+    const q=findQuad(src),p={src,corners:q||defaultCorners(src),auto:!!q,filter:'doc',con:50,sh:40,rot:0,thumb:''};
     p.thumb=thumbOf(p);pages.push(p);camCount++;
     $('#camN').textContent=camCount+(camCount===1?' foto':' fotos');
   }catch(e){toast('No se pudo tomar la foto')}
   shooting=false;
 }
 $('#shut').onclick=shoot;
-$('#camEnd').onclick=()=>{closeCamera();if(camCount)toast(camCount+' páginas añadidas. Toca una para ajustarla.')};
+$('#camEnd').onclick=()=>{const bad=pages.slice(-camCount).filter(p=>p.auto===false).length;closeCamera();
+  if(camCount)toast(bad?`${camCount} páginas añadidas. En ${bad} no encontré los bordes: toca las marcadas con ⚠.`:camCount+' páginas añadidas. Toca una para ajustarla.')};
 $('#bCam').onclick=async()=>{
   try{await openCamera()}
   catch(e){if(e&&e.name==='NotAllowedError')toast('Permite el uso de la cámara para escanear');else $('#inCam').click()}
 };
 $('#eMore').onclick=async()=>{
-  busy(true,'Guardando…');await tick();const p=P();p.thumb=thumbOf(p);dropCache(p);busy(false);show('home');renderHome();
+  busy(true,'Guardando…');await tick();const p=P();p.checked=true;p.thumb=thumbOf(p);dropCache(p);busy(false);show('home');renderHome();
   try{await openCamera()}catch(e){$('#inCam').click()}
 };
 $('#bGal').onclick=()=>$('#inGal').click();
@@ -686,7 +770,7 @@ $('#bAuto').onclick=async()=>{
   busy(true,CV?'Detectando…':'Cargando detector…');await tick();
   if(!CV)await Promise.race([loadCV(),new Promise(r=>setTimeout(r,8000))]);
   const q=findQuad(P().src);busy(false);
-  if(q){P().corners=q}else{P().corners=defaultCorners(P().src);toast('No encontré los bordes; ajústalos a mano')}
+  if(q){P().corners=q;P().auto=true}else{P().corners=defaultCorners(P().src);toast('No encontré los bordes; ajústalos a mano')}
   drawCrop();
 };
 $('#bFull').onclick=()=>{P().corners=defaultCorners(P().src,0);drawCrop()};
@@ -717,7 +801,7 @@ $('#bJpg').onclick=async()=>{
 };
 $('#eDone').onclick=async()=>{
   busy(true,'Guardando…');await tick();
-  const p=P();p.thumb=thumbOf(p);dropCache(p);busy(false);show('home');renderHome();
+  const p=P();p.checked=true;p.thumb=thumbOf(p);dropCache(p);busy(false);show('home');renderHome();
 };
 $('#eCancel').onclick=()=>{
   pTok++;
