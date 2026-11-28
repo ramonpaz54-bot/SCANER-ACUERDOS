@@ -1,4 +1,4 @@
-const CACHE='escaner-v8', CVCACHE='escaner-opencv-4.10';
+const CACHE='escaner-v9', CVCACHE='escaner-opencv-4.10';
 const FILES=['./','index.html','manifest.json','icon.png'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(FILES.map(u=>new Request(u,{cache:'reload'})))));self.skipWaiting()});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(n=>n!==CACHE&&n!==CVCACHE).map(n=>caches.delete(n)))));self.clients.claim()});

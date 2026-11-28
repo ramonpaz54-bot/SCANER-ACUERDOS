@@ -153,7 +153,9 @@ button.pri{background:var(--acc);border-color:var(--acc);color:#04210f;font-weig
 const $=s=>document.querySelector(s);
 // WORK: copia liviana para pantalla y detección. La foto original se guarda aparte (p.blob)
 // y se usa a resolución completa (hasta FULLMAX) solo al crear el PDF o JPG.
-const MAXSRC=2200, FULLMAX=4400, EXPORT=3500;
+// EXPORT 3200 px de alto en una hoja carta/A4 ≈ 290 ppp: más que suficiente para leer e imprimir.
+// PDFQ: calidad JPEG del PDF; con fondo blanco limpio 0.8 no deja marcas visibles y pesa mucho menos.
+const MAXSRC=2200, FULLMAX=4400, EXPORT=3200, PDFQ=0.8, JPGQ=0.88;
 let pages=[], cur=-1, isNew=false, snap=null, tab='crop',  lastDel=null;
 const FILTERS=[['orig','Original'],['doc','Documento'],['bw','Blanco y negro'],['gray','Grises']];
 
@@ -290,9 +292,22 @@ function quadCV(c,minFrac){
     cv.Canny(md,e2,25,75);scan(e2,cv.RETR_LIST);
     cv.dilate(e2,sup,ker);mdd=new Uint8Array(md.data);pthr=cv.threshold(md,e,0,255,cv.THRESH_BINARY+cv.THRESH_OTSU);
     lineCands(cv,e2,w,h,minFrac,cands);
+    // la hoja como mancha clara y pareja: una apertura grande borra tela con dibujos, vetas de madera y rayas,
+    // que se rompen en pedazos; la hoja (sin texto, gracias a la mediana) queda entera
+    paperCands(cv,md,w,h,minFrac,consider,approx4,T);
   }finally{trash.filter(m=>m!==sup).forEach(m=>{try{m.delete()}catch(_){}})}
   // puntúa: qué tanto de cada lado cae sobre un borde real; un lado pegado al marco de la foto vale poco
   let best=null,bestS=0;
+  // "relleno": qué parte del interior es papel claro (descarta cuadros que abarcan madera o tela con dibujos)
+  const pl=(()=>{const hs=new Uint32Array(256);for(let i=0;i<mdd.length;i++)hs[mdd[i]]++;let a=0;for(let i=255;i>=0;i--){a+=hs[i];if(a>=mdd.length*0.25)return i}return 0})()-30;
+  // color: el papel es neutro (blanco/gris); madera, mesas y telas de color no
+  const idd=id.data,sat=new Uint8Array(w*h);
+  for(let i=0;i<w*h;i++){const r=idd[4*i],g=idd[4*i+1],b=idd[4*i+2];sat[i]=(r>g?(r>b?r:b):(g>b?g:b))-(r<g?(r<b?r:b):(g<b?g:b))}
+  const satRef=(()=>{const hs=new Uint32Array(256);for(let i=0;i<w*h;i++)if(mdd[i]>=pl)hs[sat[i]]++;let tot=0;for(const v of hs)tot+=v;let a=0;for(let i=0;i<256;i++){a+=hs[i];if(a>=tot*0.3)return i}return 0})();
+  const satMax=Math.max(28,satRef+22);
+  const fill=q=>{let n=0,b=0;for(let i=0;i<16;i++)for(let j=0;j<16;j++){const u=(i+0.6)/16.2,v=(j+0.6)/16.2;
+    const tx=q[0].x+(q[1].x-q[0].x)*u,ty=q[0].y+(q[1].y-q[0].y)*u,bx=q[3].x+(q[2].x-q[3].x)*u,by=q[3].y+(q[2].y-q[3].y)*u;
+    const x=Math.round(tx+(bx-tx)*v),y=Math.round(ty+(by-ty)*v);if(x>=0&&y>=0&&x<w&&y<h){n++;const k=y*w+x;if(mdd[k]>=pl&&sat[k]<=satMax)b++}}return n?b/n:0};
   try{
     const sd=sup.data,onB=(a,b)=>{const t=Math.max(3,Math.min(w,h)*0.015);
       return (a.x<t&&b.x<t)||(a.y<t&&b.y<t)||(a.x>w-t&&b.x>w-t)||(a.y>h-t&&b.y>h-t)};
@@ -316,13 +331,47 @@ function quadCV(c,minFrac){
         const con=nd?Math.min(1,dif/nd/30):0.5;
         tot+=(hit/n)*(0.25+0.75*con);real++;
       }
-      if(real<2)continue;
-      const s=tot/4;if(s<0.4)continue;
-      const sc=s*s*Math.pow(polyArea(q)/(w*h),0.8);
+      const fl=fill(q),s=tot/4;
+      // un cuadro casi todo de papel claro se acepta aunque sus bordes se vean poco (hoja sobre fondo claro)
+      if(fl<0.9&&(real<2||s<0.4))continue;
+      if(s<0.2)continue;
+      const sc=s*s*Math.pow(polyArea(q)/(w*h),0.8)*fl*fl*fl;
       if(sc>bestS){bestS=sc;best=q}
     }
   }finally{sup.delete()}
   return best;
+}
+function paperCands(cv,md,w,h,minFrac,consider,approx4,T){
+  const bin=T(new cv.Mat()),op=T(new cv.Mat());
+  // umbral: el papel es lo más claro de la foto; se prueban dos niveles por si el fondo también es claro
+  const hist=new Uint32Array(256),d=md.data;for(let i=0;i<d.length;i++)hist[d[i]]++;
+  const pct=f=>{let a=0;for(let i=255;i>=0;i--){a+=hist[i];if(a>=d.length*f)return i}return 0};
+  for(const f of [0.2,0.3,0.42,0.55]){
+    const thr=Math.max(60,pct(f)-18);
+    cv.threshold(md,bin,thr,255,cv.THRESH_BINARY);
+    for(const div of [14,24]){
+      const k=Math.max(5,(Math.round(Math.min(w,h)/div)|1));
+      const big=T(cv.getStructuringElement(cv.MORPH_ELLIPSE,new cv.Size(k,k)));
+      cv.morphologyEx(bin,op,cv.MORPH_OPEN,big);
+      const cs=new cv.MatVector(),hi=new cv.Mat();
+      try{
+        cv.findContours(op,cs,hi,cv.RETR_EXTERNAL,cv.CHAIN_APPROX_SIMPLE);
+        for(let i=0;i<cs.size();i++){
+          const ct=cs.get(i);
+          try{
+            if(Math.abs(cv.contourArea(ct))<w*h*minFrac)continue;
+            const hull=new cv.Mat();
+            try{
+              cv.convexHull(ct,hull,false,true);
+              const pts=approx4(hull,cv.arcLength(hull,true),true);
+              if(pts){consider(pts);continue}
+              const rr=cv.minAreaRect(hull),P=cv.RotatedRect.points(rr);consider(P.map(p=>({x:p.x,y:p.y})));
+            }finally{hull.delete()}
+          }finally{ct.delete()}
+        }
+      }finally{cs.delete();hi.delete()}
+    }
+  }
 }
 /* Detección por líneas rectas (Hough): sirve aunque el borde tenga huecos o un lado salga de la foto */
 function lineCands(cv,edges,w,h,minFrac,cands){
@@ -482,11 +531,12 @@ function enhance(c,mode,con){
   const bc=document.createElement('canvas');bc.width=w;bc.height=h;
   const bx=bc.getContext('2d',{willReadFrequently:true});bx.imageSmoothingEnabled=true;bx.imageSmoothingQuality='high';bx.drawImage(sc,0,0,w,h);
   const bg=bx.getImageData(0,0,w,h).data;
-  const cn=con/100, lo=0.04+0.22*cn, hi=0.95-0.12*cn, rng=hi-lo;
+  // punto negro más alto: el cuerpo de la letra sale negro parejo sin depender de la nitidez
+  const cn=con/100, lo=0.10+0.30*cn, hi=0.92-0.12*cn, rng=hi-lo;
   const thr=0.45+0.3*cn, e0=thr-0.1, e1=thr+0.1;
   // curva de tono: estira entre lo..hi y oscurece un poco los medios (texto más negro, fondo blanco)
   const LUT=new Uint8ClampedArray(1025);
-  const gam=1.2+1.0*cn; // más contraste = texto más negro (las letras tenues o algo borrosas dejan de verse grises)
+  const gam=1.3+0.9*cn; // más contraste = texto más negro (las letras tenues o algo borrosas dejan de verse grises)
   for(let i=0;i<=1024;i++){let v=(i/1024-lo)/rng;v=v<0?0:v>1?1:v;LUT[i]=255*Math.pow(v,gam)}
   const SAT=1.35, N=w*h;
   for(let i=0;i<N;i++){
@@ -517,13 +567,22 @@ function sharpen(c,amt){
   const r=Math.max(1,Math.round(Math.max(w,h)/1400));
   const B1=L.slice();boxBlur(B1,w,h,r);
   const B2=B1.slice();boxBlur(B2,w,h,r*2);
-  const a=amt/100,k1=1.5*a,k2=0.8*a,lim=25+45*a;
+  // suave y con tope bajo: más fuerte creaba un contorno claro alrededor de cada letra (halo)
+  const a=amt/100,k1=0.9*a,k2=0.45*a,lim=8+22*a;
   for(let i=0;i<N;i++){
     let dl=k1*(L[i]-B1[i])+k2*(B1[i]-B2[i]);
     if(dl>lim)dl=lim;else if(dl<-lim)dl=-lim;
     if(dl){const p=4*i;d[p]+=dl;d[p+1]+=dl;d[p+2]+=dl}
   }
   ctx.putImageData(id,0,0);
+}
+/* Suavizado leve del grano de la cámara: el borde de la letra queda liso en vez de punteado */
+function denoise(c){
+  const r=Math.max(c.width,c.height)/2600;if(r<0.45)return;
+  const t=document.createElement('canvas');t.width=c.width;t.height=c.height;const x=t.getContext('2d');
+  x.filter=`blur(${Math.min(1.4,r*0.75).toFixed(2)}px)`;x.drawImage(c,0,0);
+  if(x.filter==='none')return; // navegador sin filtros de canvas: se deja igual
+  const cx=c.getContext('2d');cx.clearRect(0,0,c.width,c.height);cx.drawImage(t,0,0);t.width=t.height=0;
 }
 function rotated(c,r){
   r=((r%4)+4)%4; if(!r)return c;
@@ -549,8 +608,10 @@ function renderPage(p,maxSide){
     if(maxSide>400&&maxSide<=1700){p._wk=key;p._wc=document.createElement('canvas');p._wc.width=W;p._wc.height=H;p._wc.getContext('2d').drawImage(c,0,0)}
   }
   const sh=p.sh==null?40:p.sh;
-  if(p.filter==='bw'){sharpen(c,sh);enhance(c,p.filter,p.con)}
-  else{enhance(c,p.filter,p.con);sharpen(c,sh)}
+  // primero nitidez y después el filtro: así la curva de tono deja el interior de la letra negro parejo
+  // (al revés, la nitidez remarcaba el borde y la letra se veía "hueca")
+  if(p.filter==='orig'){sharpen(c,sh)}
+  else{denoise(c);sharpen(c,sh);enhance(c,p.filter,p.con)}
   return rotated(c,p.rot);
 }
 const dropCache=p=>{if(p){p._wc=null;p._wk=null}};
@@ -579,7 +640,7 @@ async function buildPDF(canvases){
     const c=canvases[i],w=c.w||c.width,h=c.h||c.height;
     const portrait=h>=w,PW=portrait?595.28:841.89,PH=portrait?841.89:595.28;
     const k=Math.min(PW/w,PH/h),iw=w*k,ih=h*k,x=(PW-iw)/2,y=(PH-ih)/2;
-    const jpg=c.jpg||new Uint8Array(await (await toBlob(c,.9)).arrayBuffer());
+    const jpg=c.jpg||new Uint8Array(await (await toBlob(c,PDFQ)).arrayBuffer());
     const po=3+i*3,co=po+1,io=po+2;
     offs[po]=len;str(`${po} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PW.toFixed(2)} ${PH.toFixed(2)}] /Resources << /XObject << /Im0 ${io} 0 R >> >> /Contents ${co} 0 R >>\nendobj\n`);
     const cs=`q ${iw.toFixed(2)} 0 0 ${ih.toFixed(2)} ${x.toFixed(2)} ${y.toFixed(2)} cm /Im0 Do Q`;
@@ -757,7 +818,7 @@ $('#bPdf').onclick=async()=>{
   try{
     const cs=[];for(let i=0;i<pages.length;i++){busy(true,`Creando PDF… ${i+1}/${pages.length}`);await tick();const c=await renderExport(pages[i]);
       // a JPEG enseguida y se libera el lienzo: así no se juntan varias páginas grandes en memoria
-      cs.push({w:c.width,h:c.height,jpg:new Uint8Array(await (await toBlob(c,.9)).arrayBuffer())});c.width=c.height=0}
+      cs.push({w:c.width,h:c.height,jpg:new Uint8Array(await (await toBlob(c,PDFQ)).arrayBuffer())});c.width=c.height=0}
     const blob=await buildPDF(cs);busy(false);
     await saveFile(fileName()+'.pdf',blob);
   }catch(e){busy(false);toast('No se pudo crear el PDF')}
@@ -1052,7 +1113,7 @@ $('#rotL').onclick=()=>{P().rot=(P().rot+3)%4;schedulePreview(0)};
 $('#rotR').onclick=()=>{P().rot=(P().rot+1)%4;schedulePreview(0)};
 $('#bJpg').onclick=async()=>{
   busy(true,'Creando imagen…');await tick();
-  try{const b=await toBlob(await renderExport(P()),.92);busy(false);await saveFile(fileName()+(pages.length>1?' p'+(cur+1):'')+'.jpg',b)}
+  try{const b=await toBlob(await renderExport(P()),JPGQ);busy(false);await saveFile(fileName()+(pages.length>1?' p'+(cur+1):'')+'.jpg',b)}
   catch(e){busy(false);toast('No se pudo crear la imagen')}
 };
 $('#eDone').onclick=async()=>{
@@ -1072,7 +1133,7 @@ $('#eCancel').onclick=()=>{
 window.addEventListener('resize',()=>{if(!$('#edit').hidden){tab==='crop'?drawCrop():schedulePreview(200)}});
 
 /* ---------- arranque ---------- */
-const APPV='v8';$('#ver').textContent=APPV;
+const APPV='v9';$('#ver').textContent=APPV;
 doc=newDocObj();renderHome();
 // retoma el último documento abierto
 (async()=>{
