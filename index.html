@@ -350,6 +350,7 @@ function quadCV(c,minFrac){
       const fl=fill(q),s=tot/4;
       // un cuadro casi todo de papel claro se acepta aunque sus bordes se vean poco (hoja sobre fondo claro)
       if(fl<0.9&&(real<2||s<0.4))continue;
+      if(real<1)continue;   // al menos un lado debe ser un borde real (si no, es solo el marco de la foto)
       if(s<0.2)continue;
       const sc=s*s*Math.pow(polyArea(q)/(w*h),0.8)*fl*fl*fl;
       if(sc>bestS){bestS=sc;best=q}
@@ -759,9 +760,19 @@ async function openCamera(){
   startLive();
 }
 /* ---------- contorno del documento en vivo ---------- */
-let liveT=null,liveQ=null,liveMiss=0;
-const liveC=document.createElement('canvas');
-function startLive(){stopLive();$('#camHint').hidden=true;liveQ=null;liveMiss=0;liveT=setTimeout(liveStep,300)}
+let liveT=null,liveQ=null,liveMiss=0,lastMove=0,prevSig=null;
+const liveC=document.createElement('canvas'),sigC=document.createElement('canvas');
+/* "Firma" de un cuadro: miniatura gris de 48×36 normalizada. Sirve para saber si el teléfono se movió
+   (entre cuadros en vivo, y entre el cuadro del disparo y la foto en alta resolución). */
+function frameSig(img){
+  sigC.width=48;sigC.height=36;const x=sigC.getContext('2d',{willReadFrequently:true});x.drawImage(img,0,0,48,36);
+  const d=x.getImageData(0,0,48,36).data,g=new Float32Array(48*36);let m=0;
+  for(let i=0;i<g.length;i++){g[i]=.299*d[4*i]+.587*d[4*i+1]+.114*d[4*i+2];m+=g[i]}
+  m/=g.length;for(let i=0;i<g.length;i++)g[i]-=m;return g;
+}
+const sigDiff=(a,b)=>{let s=0;for(let i=0;i<a.length;i++)s+=Math.abs(a[i]-b[i]);return s/a.length};
+const isSteady=()=>performance.now()-lastMove>350;
+function startLive(){stopLive();$('#camHint').hidden=true;liveQ=null;liveMiss=0;prevSig=null;lastMove=performance.now();liveT=setTimeout(liveStep,300)}
 function stopLive(){clearTimeout(liveT);liveT=null;const o=$('#ov');o.getContext('2d').clearRect(0,0,o.width,o.height)}
 function liveStep(){
   const v=$('#vid');
@@ -771,6 +782,8 @@ function liveStep(){
     const S=CV?360:280,sc=Math.min(1,S/Math.max(v.videoWidth,v.videoHeight));
     liveC.width=Math.round(v.videoWidth*sc);liveC.height=Math.round(v.videoHeight*sc);
     liveC.getContext('2d',{willReadFrequently:true}).drawImage(v,0,0,liveC.width,liveC.height);
+    // ¿se mueve el teléfono? (diferencia con el cuadro anterior)
+    const sg=frameSig(liveC);if(prevSig&&sigDiff(sg,prevSig)>5)lastMove=performance.now();prevSig=sg;
     let q=null;try{q=findQuad(liveC,S,0.15)}catch(e){}
     if(q){q=q.map(p=>({x:p.x/sc,y:p.y/sc}));liveMiss=0;
       liveQ=liveQ?liveQ.map((p,i)=>({x:p.x*.45+q[i].x*.55,y:p.y*.45+q[i].y*.55})):q}
@@ -784,8 +797,9 @@ function drawLive(v){
   const o=$('#ov'),dpr=window.devicePixelRatio||1,bw=o.clientWidth,bh=o.clientHeight;
   if(o.width!==Math.round(bw*dpr)||o.height!==Math.round(bh*dpr)){o.width=Math.round(bw*dpr);o.height=Math.round(bh*dpr)}
   const x=o.getContext('2d');x.setTransform(dpr,0,0,dpr,0,0);x.clearRect(0,0,bw,bh);
-  $('#camHint').hidden=!!liveQ;
-  if(!liveQ)return;
+  const hint=$('#camHint');
+  if(!liveQ){hint.textContent='Encuadra toda la hoja';hint.hidden=false;return}
+  if(!isSteady()){hint.textContent='Mantén quieto el teléfono';hint.hidden=false}else hint.hidden=true;
   const k=Math.min(bw/v.videoWidth,bh/v.videoHeight),ox=(bw-v.videoWidth*k)/2,oy=(bh-v.videoHeight*k)/2;
   const q=liveQ.map(p=>({x:ox+p.x*k,y:oy+p.y*k}));
   x.beginPath();x.moveTo(q[0].x,q[0].y);for(let i=1;i<4;i++)x.lineTo(q[i].x,q[i].y);x.closePath();
@@ -800,6 +814,20 @@ function closeCamera(){
 }
 async function shoot(){
   const v=$('#vid');if(!stream||!v.videoWidth||shooting)return;shooting=true;
+  // como CamScanner: si el teléfono se está moviendo, espera un momento a que quede quieto (máx. 1 s)
+  if(liveC.width){liveC.getContext('2d',{willReadFrequently:true}).drawImage(v,0,0,liveC.width,liveC.height);
+    const sg=frameSig(liveC);if(prevSig&&sigDiff(sg,prevSig)>5)lastMove=performance.now();prevSig=sg}
+  if(!isSteady()){
+    const h=$('#camHint');h.textContent='Mantén quieto el teléfono…';h.hidden=false;
+    const t0=performance.now();
+    while(!isSteady()&&performance.now()-t0<1000){
+      await new Promise(r=>setTimeout(r,60));
+      liveC.getContext('2d',{willReadFrequently:true}).drawImage(v,0,0,liveC.width||160,liveC.height||120);
+      const sg=frameSig(liveC);if(prevSig&&sigDiff(sg,prevSig)>5)lastMove=performance.now();prevSig=sg;
+    }
+    h.hidden=true;
+    if(!stream){shooting=false;return}
+  }
   const f=$('#flash');f.style.opacity=.7;setTimeout(()=>f.style.opacity=0,120);
   try{
     // 1) al instante: el cuadro que se ve en el video, para mostrar la foto sin esperar
@@ -808,9 +836,10 @@ async function shoot(){
     const s=Math.min(1,MAXSRC/Math.max(vw,vh)),src=document.createElement('canvas');
     src.width=Math.round(vw*s);src.height=Math.round(vh*s);src.getContext('2d').drawImage(frame,0,0,src.width,src.height);
     src.origW=vw;src.origH=vh;
-    // el contorno que ya se veía en vivo sirve tal cual (mismo encuadre); si no había, se busca en el cuadro
-    let q=liveQ?liveQ.map(p=>({x:p.x*s,y:p.y*s})):null;
-    if(!q)q=findQuad(src);
+    // la hoja se busca en ESTE cuadro (el contorno en vivo va suavizado y se atrasa si el teléfono se movió);
+    // el contorno en vivo solo se usa de respaldo y si el teléfono estaba quieto
+    let q=findQuad(src);
+    if(!q&&liveQ&&isSteady())q=liveQ.map(p=>({x:p.x*s,y:p.y*s}));
     const p={pid:newId(),src,blob:null,corners:q||defaultCorners(src),auto:!!q,filter:lastFilter,con:50,sh:40,rot:0,thumb:'',pending:true};
     pages.push(p);
     stopLive();openEdit(pages.length-1,true);
@@ -831,17 +860,23 @@ async function fullPhoto(p,frame,q0){
   }}catch(e){blob=null;full=null}
   if(!pages.includes(p))return;            // la foto se descartó («Repetir») mientras llegaba
   const old=p.src;
-  if(full&&Math.abs(full.width/full.height-old.width/old.height)<0.02){
-    // mismo encuadre: las esquinas (detectadas o movidas a mano) se escalan a la foto nueva
-    const k=full.width/old.width;p.corners=p.corners.map(c=>({x:c.x*k,y:c.y*k}));p.src=full;p.blob=blob;
+  // la foto en alta llega 1-2 s después: si el teléfono se movió en ese rato, ya no coincide con el cuadro
+  const sameShape=full&&Math.abs(full.width/full.height-old.width/old.height)<0.02;
+  const aligned=sameShape&&sigDiff(frameSig(frame),frameSig(full))<9;
+  let use=false;
+  if(full&&p.userMoved){
+    // el usuario ya ajustó las esquinas sobre el cuadro: solo se cambia si es el mismo encuadre
+    if(aligned){const k=full.width/old.width;p.corners=p.corners.map(c=>({x:c.x*k,y:c.y*k}));use=true}
   }else if(full){
-    // la foto salió con otra proporción (girada o recortada por el teléfono): se vuelve a buscar la hoja
+    // se busca la hoja en la foto nueva (no se reutilizan las esquinas del cuadro)
     const q=findQuad(full);
-    if(!p.userMoved||q){p.corners=q||defaultCorners(full);p.auto=!!q}else p.corners=defaultCorners(full);
-    p.src=full;p.blob=blob;
-  }else{
-    // sin ImageCapture: se guarda el cuadro de video completo
-    p.blob=await toBlob(frame,.95);old.fromVideo=true;
+    if(q){p.corners=q;p.auto=true;use=true}
+    else if(aligned){const k=full.width/old.width;p.corners=p.corners.map(c=>({x:c.x*k,y:c.y*k}));use=true}
+  }
+  if(use){p.src=full;p.blob=blob}
+  else{
+    // sin foto en alta, o se movió y no se encontró la hoja: se queda el cuadro que se vio al disparar
+    p.blob=await toBlob(frame,.95);old.fromVideo=true;if(full)full.width=full.height=0;
   }
   dropCache(p);p.pending=null;
   if(P()===p&&!$('#edit').hidden){$('#info').textContent=edInfo(p);tab==='crop'?drawCrop():schedulePreview(0)}
@@ -1201,7 +1236,7 @@ $('#eCancel').onclick=()=>{
 window.addEventListener('resize',()=>{if(!$('#edit').hidden){tab==='crop'?drawCrop():schedulePreview(200)}});
 
 /* ---------- arranque ---------- */
-const APPV='v11';$('#ver').textContent=APPV;
+const APPV='v12';$('#ver').textContent=APPV;
 doc=newDocObj();renderHome();
 // retoma el último documento abierto
 (async()=>{
