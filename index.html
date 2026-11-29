@@ -357,16 +357,20 @@ function quadCV(c,minFrac){
   }finally{sup.delete()}
   return best;
 }
-function paperCands(cv,md,w,h,minFrac,consider,approx4,T){
+function paperCands(cv,md0,w0,h0,minFrac,consider0,approx4,T){
+  // se trabaja a escala reducida (~200 px): la forma de la hoja se ve igual y la apertura cuesta ~20 veces menos
+  const f0=Math.min(1,200/Math.max(w0,h0)),w=Math.max(8,Math.round(w0*f0)),h=Math.max(8,Math.round(h0*f0));
+  const md=T(new cv.Mat());cv.resize(md0,md,new cv.Size(w,h),0,0,cv.INTER_AREA);
+  const consider=pts=>{if(pts)consider0(pts.map(p=>({x:p.x/f0,y:p.y/f0})))};
   const bin=T(new cv.Mat()),op=T(new cv.Mat());
-  // umbral: el papel es lo más claro de la foto; se prueban dos niveles por si el fondo también es claro
+  // umbral: el papel es lo más claro de la foto; se prueban varios niveles por si el fondo también es claro
   const hist=new Uint32Array(256),d=md.data;for(let i=0;i<d.length;i++)hist[d[i]]++;
   const pct=f=>{let a=0;for(let i=255;i>=0;i--){a+=hist[i];if(a>=d.length*f)return i}return 0};
   for(const f of [0.2,0.3,0.42,0.55]){
     const thr=Math.max(60,pct(f)-18);
     cv.threshold(md,bin,thr,255,cv.THRESH_BINARY);
     for(const div of [14,24]){
-      const k=Math.max(5,(Math.round(Math.min(w,h)/div)|1));
+      const k=Math.max(3,(Math.round(Math.min(w,h)/div)|1));
       const big=T(cv.getStructuringElement(cv.MORPH_ELLIPSE,new cv.Size(k,k)));
       cv.morphologyEx(bin,op,cv.MORPH_OPEN,big);
       const cs=new cv.MatVector(),hi=new cv.Mat();
@@ -633,6 +637,7 @@ function renderPage(p,maxSide){
 const dropCache=p=>{if(p){p._wc=null;p._wk=null}};
 /* Para exportar: vuelve a abrir la foto original a resolución completa y aplica el mismo recorte */
 async function renderExport(p){
+  if(p.pending)await p.pending;   // espera la foto a resolución completa si aún está llegando
   if(!p.blob)return renderPage(p,EXPORT);
   let full;
   try{full=await fileToCanvas(p.blob,FULLMAX)}catch(e){return renderPage(p,EXPORT)}
@@ -788,42 +793,59 @@ function drawLive(v){
 }
 function closeCamera(){
   stopLive();
-  if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}
+  // la cámara se apaga cuando terminan de llegar las fotos a resolución completa que estén en camino
+  if(stream){const s=stream,pend=pages.filter(p=>p.pending).map(p=>p.pending);stream=null;
+    Promise.allSettled(pend).then(()=>s.getTracks().forEach(t=>t.stop()))}
   $('#vid').srcObject=null;show('home');renderHome();
 }
 async function shoot(){
   const v=$('#vid');if(!stream||!v.videoWidth||shooting)return;shooting=true;
   const f=$('#flash');f.style.opacity=.7;setTimeout(()=>f.style.opacity=0,120);
   try{
-    let src=null,blob=null;
-    // foto a resolución completa del sensor (ImageCapture); si no hay, un cuadro del video
-    try{if(window.ImageCapture){
-      const ic=new ImageCapture(stream.getVideoTracks()[0]);let ps;
-      // pide la resolución máxima del sensor (algunos teléfonos, si no se pide, entregan menos)
-      try{const pc=await ic.getPhotoCapabilities();if(pc&&pc.imageWidth&&pc.imageWidth.max)ps={imageWidth:pc.imageWidth.max,imageHeight:pc.imageHeight.max}}catch(e){}
-      try{blob=await ic.takePhoto(ps)}catch(e){blob=await ic.takePhoto()}
-      src=await fileToCanvas(blob)}}catch(e){src=null;blob=null}
-    if(!src){
-      const full=document.createElement('canvas');full.width=v.videoWidth;full.height=v.videoHeight;
-      full.getContext('2d').drawImage(v,0,0);
-      blob=await toBlob(full,.95);
-      const s=Math.min(1,MAXSRC/Math.max(v.videoWidth,v.videoHeight));
-      src=document.createElement('canvas');src.width=Math.round(v.videoWidth*s);src.height=Math.round(v.videoHeight*s);
-      src.getContext('2d').drawImage(full,0,0,src.width,src.height);full.width=0;
-      src.origW=v.videoWidth;src.origH=v.videoHeight;src.fromVideo=true;
-    }
-    let q=findQuad(src);
-    // si en la foto no se ve, usa el contorno que se veía en vivo (mismo encuadre)
-    if(!q&&liveQ&&Math.abs(src.width/src.height-v.videoWidth/v.videoHeight)<0.02){
-      const k=src.width/v.videoWidth;q=liveQ.map(p=>({x:p.x*k,y:p.y*k}))}
-    const p={pid:newId(),src,blob,corners:q||defaultCorners(src),auto:!!q,filter:lastFilter,con:50,sh:40,rot:0,thumb:''};
-    p.thumb='';pages.push(p);
-    // como CamScanner: revisar el recorte de cada foto antes de seguir
-    stopLive();shooting=false;openEdit(pages.length-1,true);
+    // 1) al instante: el cuadro que se ve en el video, para mostrar la foto sin esperar
+    const vw=v.videoWidth,vh=v.videoHeight,frame=document.createElement('canvas');frame.width=vw;frame.height=vh;
+    frame.getContext('2d').drawImage(v,0,0);
+    const s=Math.min(1,MAXSRC/Math.max(vw,vh)),src=document.createElement('canvas');
+    src.width=Math.round(vw*s);src.height=Math.round(vh*s);src.getContext('2d').drawImage(frame,0,0,src.width,src.height);
+    src.origW=vw;src.origH=vh;
+    // el contorno que ya se veía en vivo sirve tal cual (mismo encuadre); si no había, se busca en el cuadro
+    let q=liveQ?liveQ.map(p=>({x:p.x*s,y:p.y*s})):null;
+    if(!q)q=findQuad(src);
+    const p={pid:newId(),src,blob:null,corners:q||defaultCorners(src),auto:!!q,filter:lastFilter,con:50,sh:40,rot:0,thumb:'',pending:true};
+    pages.push(p);
+    stopLive();openEdit(pages.length-1,true);
     if(!q)toast('No encontré los bordes; mueve las esquinas o toca «Repetir»');
-    return;
+    // 2) en segundo plano: la foto a resolución completa del sensor; al llegar reemplaza al cuadro de video
+    p.pending=fullPhoto(p,frame,q).finally(()=>{p.pending=null;frame.width=frame.height=0});
   }catch(e){toast('No se pudo tomar la foto')}
   shooting=false;
+}
+async function fullPhoto(p,frame,q0){
+  let blob=null,full=null;
+  try{if(window.ImageCapture&&stream){
+    const ic=new ImageCapture(stream.getVideoTracks()[0]);let ps;
+    // pide la resolución máxima del sensor (algunos teléfonos, si no se pide, entregan menos)
+    try{const pc=await ic.getPhotoCapabilities();if(pc&&pc.imageWidth&&pc.imageWidth.max)ps={imageWidth:pc.imageWidth.max,imageHeight:pc.imageHeight.max}}catch(e){}
+    try{blob=await ic.takePhoto(ps)}catch(e){blob=await ic.takePhoto()}
+    full=await fileToCanvas(blob);
+  }}catch(e){blob=null;full=null}
+  if(!pages.includes(p))return;            // la foto se descartó («Repetir») mientras llegaba
+  const old=p.src;
+  if(full&&Math.abs(full.width/full.height-old.width/old.height)<0.02){
+    // mismo encuadre: las esquinas (detectadas o movidas a mano) se escalan a la foto nueva
+    const k=full.width/old.width;p.corners=p.corners.map(c=>({x:c.x*k,y:c.y*k}));p.src=full;p.blob=blob;
+  }else if(full){
+    // la foto salió con otra proporción (girada o recortada por el teléfono): se vuelve a buscar la hoja
+    const q=findQuad(full);
+    if(!p.userMoved||q){p.corners=q||defaultCorners(full);p.auto=!!q}else p.corners=defaultCorners(full);
+    p.src=full;p.blob=blob;
+  }else{
+    // sin ImageCapture: se guarda el cuadro de video completo
+    p.blob=await toBlob(frame,.95);old.fromVideo=true;
+  }
+  dropCache(p);p.pending=null;
+  if(P()===p&&!$('#edit').hidden){$('#info').textContent=edInfo(p);tab==='crop'?drawCrop():schedulePreview(0)}
+  if(p.checked){p.thumb=thumbOf(p);renderHome()}else saveDoc();
 }
 function backToCam(){show('cam');setCamN();startLive()}
 $('#shut').onclick=shoot;
@@ -963,7 +985,8 @@ async function dbCleanup(){
 function saveDoc(){
   if(!doc||(!pages.length&&!doc.inDb))return saveQ;
   // la foto de la página que se está revisando recién tomada aún no se guarda (puede repetirse)
-  const list=pages.filter(p=>!(isNew&&!$('#edit').hidden&&p===P()));
+  // (y las que esperan su foto completa: se guardan cuando llega)
+  const list=pages.filter(p=>p.blob&&!(isNew&&!$('#edit').hidden&&p===P()));
   const fresh=list.filter(p=>!p.stored&&p.blob);
   const meta=list.map(p=>({pid:p.pid,corners:p.corners,filter:p.filter,con:p.con,sh:p.sh,rot:p.rot,auto:p.auto,checked:!!p.checked,
     text:p.text==null?null:p.text,textKey:p.textKey||null,thumb:p.thumb||'',fromVideo:!!p.src.fromVideo}));
@@ -1036,15 +1059,21 @@ $('#docName').onclick=()=>{
 const cv=$('#cv'),pv=$('#pv');
 let view={s:1},drag=-1;
 function P(){return pages[cur]}
+function edInfo(p){
+  const s=p.src,W=s.origW||s.width,H=s.origH||s.height;
+  return (p.auto?'✓ Hoja detectada y enderezada · ':'⚠ No detecté la hoja: ajusta las esquinas · ')+
+    (p.pending?'cargando foto en alta resolución…':`foto ${W}×${H}`+(s.fromVideo?' (cuadro de video)':'')+(Math.max(W,H)<3000?' · baja resolución':''));
+}
 function openEdit(i,nw){
   cur=i;isNew=nw;const p=P();
-  {const s=p.src,W=s.origW||s.width,H=s.origH||s.height;
-   $('#info').textContent=`Foto ${W}×${H} px`+(s.fromVideo?' (cuadro de video: calidad menor)':'')+(Math.max(W,H)<3000?' · baja resolución':'')}
+  $('#info').textContent=edInfo(p);
   snap={corners:p.corners.map(c=>({...c})),filter:p.filter,con:p.con,sh:p.sh,rot:p.rot};
   show('edit');$('#eMore').hidden=!nw;
   $('#eCancel').textContent=nw&&stream?'Repetir':'✕';
   $('#con').value=p.con;$('#shp').value=p.sh==null?40:p.sh;buildChips();
-  setTab(nw?'crop':'filter');
+  // foto nueva con la hoja detectada: se muestra ya enderezada y sin fondo (como CamScanner);
+  // si no se detectó, se abre el recorte para ajustar las esquinas
+  setTab(nw&&!p.auto?'crop':'filter');
 }
 function buildChips(){
   const box=$('#chips');box.textContent='';
@@ -1106,6 +1135,7 @@ cv.addEventListener('pointerdown',e=>{
 cv.addEventListener('pointermove',e=>{
   if(drag<0)return;const m=pt(e),p=P(),s=view.s,W=p.src.width,H=p.src.height;
   const cl=(v,mx)=>Math.max(0,Math.min(mx,v));
+  p.userMoved=true;
   if(drag<4){p.corners[drag]={x:cl(m.x/s,W),y:cl(m.y/s,H)}}
   else{
     const i=drag-4,j=(i+1)%4,a=p.corners[i],b=p.corners[j];
@@ -1135,6 +1165,8 @@ function doPreview(){
   const tok=++pTok;busy(true,'Procesando…');
   setTimeout(()=>{
     const st=$('#stage'),W=st.clientWidth-20,H=st.clientHeight-20,dpr=window.devicePixelRatio||1;
+    // recién abierta la pantalla (al salir de la cámara) puede no tener tamaño todavía: se reintenta
+    if(W<80||H<80){busy(false);if(tok===pTok)schedulePreview(80);return}
     const c=renderPage(P(),Math.min(1600,Math.round(Math.max(W,H)*dpr)));
     if(tok!==pTok)return;
     const s=Math.min(W/c.width,H/c.height,1e3);
@@ -1169,7 +1201,7 @@ $('#eCancel').onclick=()=>{
 window.addEventListener('resize',()=>{if(!$('#edit').hidden){tab==='crop'?drawCrop():schedulePreview(200)}});
 
 /* ---------- arranque ---------- */
-const APPV='v10';$('#ver').textContent=APPV;
+const APPV='v11';$('#ver').textContent=APPV;
 doc=newDocObj();renderHome();
 // retoma el último documento abierto
 (async()=>{
