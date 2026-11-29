@@ -56,6 +56,13 @@ button.pri{background:var(--acc);border-color:var(--acc);color:#04210f;font-weig
 #toast{position:fixed;left:50%;bottom:calc(90px + env(safe-area-inset-bottom));transform:translateX(-50%);background:#fff;color:#111;padding:10px 16px;border-radius:12px;z-index:60;max-width:90%;text-align:center;box-shadow:0 6px 24px #0008;display:flex;gap:12px;align-items:center}
 #toast[hidden]{display:none}
 #toast button{background:none;border:0;color:#0a7a36;font-weight:700;padding:0}
+#sheet{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:55;display:flex;align-items:flex-end;justify-content:center}
+#sheet[hidden]{display:none}
+#sheet .box{width:100%;max-width:520px;background:var(--panel);border-top:1px solid var(--line);border-radius:18px 18px 0 0;padding:18px 16px calc(16px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:10px}
+#shTitle{font-weight:700;font-size:17px;word-break:break-word}
+#shSub{color:var(--mut);font-size:13px;margin-top:-6px}
+#sheet button{padding:14px;font-size:16px}
+.wa{background:#25d366;border-color:#25d366;color:#062b14;font-weight:700}
 #camv{background:#000}
 #vid{flex:1;min-height:0;width:100%;object-fit:contain;background:#000}
 .camBar{display:flex;align-items:center;justify-content:space-between;padding:14px 18px;background:#000}
@@ -104,7 +111,16 @@ button.pri{background:var(--acc);border-color:var(--acc);color:#04210f;font-weig
   <header><button id="txtX" aria-label="Cerrar">✕</button><h1>Texto</h1><span class="n" id="txtN"></span></header>
   <div id="txtNote">Texto reconocido. Revísalo: puedes corregirlo aquí antes de copiar o guardar.</div>
   <textarea id="txt" spellcheck="false" aria-label="Texto reconocido"></textarea>
-  <div class="bar"><button id="txtCopy">Copiar</button><button id="txtSave" class="pri">Guardar TXT</button></div>
+  <div class="bar"><button id="txtCopy">Copiar</button><button id="txtWa" class="wa">WhatsApp</button><button id="txtSave" class="pri">Archivo TXT</button></div>
+</div>
+
+<div id="sheet" hidden>
+  <div class="box" role="dialog" aria-labelledby="shTitle">
+    <div id="shTitle"></div><div id="shSub"></div>
+    <button id="shShare" class="wa">Compartir (WhatsApp, correo…)</button>
+    <button id="shSave">Guardar en el teléfono</button>
+    <button id="shClose">Cerrar</button>
+  </div>
 </div>
 
 <div id="edit" class="view" hidden>
@@ -655,16 +671,29 @@ async function buildPDF(canvases){
   str(`trailer\n<< /Size ${n+1} /Root 1 0 R >>\nstartxref\n${xr}\n%%EOF`);
   return new Blob(chunks,{type:'application/pdf'});
 }
-async function saveFile(name,blob){
-  const file=new File([blob],name,{type:blob.type});
-  if(navigator.canShare&&navigator.canShare({files:[file]})){
-    try{await navigator.share({files:[file],title:name});return}
-    catch(e){if(e&&e.name==='AbortError')return}
-  }
+/* Archivo listo: se muestra una ventana con «Compartir» y «Guardar».
+   El navegador solo abre el menú de compartir si viene directo de un toque; crear el PDF tarda varios
+   segundos y para entonces ya no cuenta, por eso compartir va en un botón propio. */
+function downloadBlob(name,blob){
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;
   document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
-  toast('Archivo guardado en Descargas');
 }
+const fmtSize=b=>b<1024*1024?Math.max(1,Math.round(b/1024))+' KB':(b/1048576).toFixed(1).replace('.',',')+' MB';
+function saveFile(name,blob){
+  const file=new File([blob],name,{type:blob.type});
+  let canFile=false;try{canFile=!!(navigator.canShare&&navigator.canShare({files:[file]}))}catch(e){}
+  $('#shTitle').textContent=name;
+  $('#shSub').textContent=fmtSize(blob.size)+(canFile?'':' · este navegador no permite compartir archivos; guárdalo y envíalo desde WhatsApp');
+  $('#shShare').hidden=!canFile;
+  $('#shShare').onclick=async()=>{
+    try{await navigator.share({files:[file],title:name});$('#sheet').hidden=true}
+    catch(e){if(!(e&&e.name==='AbortError'))toast('No se pudo compartir. Usa «Guardar» y envíalo desde WhatsApp.')}
+  };
+  $('#shSave').onclick=()=>{downloadBlob(name,blob);$('#sheet').hidden=true;toast('Guardado en Descargas')};
+  $('#shClose').onclick=()=>{$('#sheet').hidden=true};
+  $('#sheet').hidden=false;
+}
+$('#sheet').addEventListener('click',e=>{if(e.target.id==='sheet')$('#sheet').hidden=true});
 const stamp=()=>{const d=new Date(),p=n=>String(n).padStart(2,'0');return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}${p(d.getMinutes())}`};
 
 /* ---------- pantalla principal ---------- */
@@ -889,6 +918,13 @@ $('#txtCopy').onclick=async()=>{
   const t=$('#txt').value;
   try{await navigator.clipboard.writeText(t);toast('Texto copiado')}
   catch(e){$('#txt').select();try{document.execCommand('copy');toast('Texto copiado')}catch(_){toast('No se pudo copiar; mantén presionado el texto para copiarlo')}}
+};
+// WhatsApp directo con el texto: abre la app para elegir el chat (wa.me funciona en Android, iPhone y PC)
+$('#txtWa').onclick=async()=>{
+  const t=$('#txt').value.trim();if(!t){toast('No hay texto para enviar');return}
+  if(t.length>3500&&navigator.share){try{await navigator.share({text:t});return}catch(e){if(e&&e.name==='AbortError')return}}
+  if(t.length>3500)toast('El texto es largo: se envía solo el comienzo. Para todo, usa «Archivo TXT».');
+  window.open('https://wa.me/?text='+encodeURIComponent(t.slice(0,3500)),'_blank','noopener');
 };
 $('#txtSave').onclick=()=>saveFile(fileName()+'.txt',new Blob(['﻿'+$('#txt').value.replace(/\n/g,'\r\n')],{type:'text/plain'}));
 
@@ -1133,7 +1169,7 @@ $('#eCancel').onclick=()=>{
 window.addEventListener('resize',()=>{if(!$('#edit').hidden){tab==='crop'?drawCrop():schedulePreview(200)}});
 
 /* ---------- arranque ---------- */
-const APPV='v9';$('#ver').textContent=APPV;
+const APPV='v10';$('#ver').textContent=APPV;
 doc=newDocObj();renderHome();
 // retoma el último documento abierto
 (async()=>{
